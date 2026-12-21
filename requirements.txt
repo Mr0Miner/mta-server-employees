@@ -1,0 +1,9 @@
+ttkbootstrap>=1.10.1
+matplotlib>=3.8.0
+requests>=2.31.0
+playwright>=1.40.0
+winotify>=1.1.0
+cryptography>=42.0.0
+# Imported at module scope by main.py, so a fresh checkout fails to start
+# without it. PyInstaller picks it up from the top-level import when building.
+python-dotenv>=1.0.0

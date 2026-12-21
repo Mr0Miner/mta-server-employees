@@ -1,0 +1,52 @@
+# Compiled / build artifacts
+__pycache__/
+*.pyc
+
+# Database & runtime state
+*.db
+*.db-shm
+*.db-wal
+settings.json
+
+# Generated output
+backups/
+exports/
+
+# Auto-Sync internal browser profile (cookies/session, persistent login)
+browser_data/
+
+# Packaged executables
+Compile/
+
+# Secrets / env
+.env
+
+# Delivery bundle (local only)
+Deliver/
+
+# PyUpdater build data
+pyu-data/
+
+# Update signing key — NEVER commit. The public key (.key.pub) is safe to keep.
+update_signing.key
+
+# Local update configuration and download scratch
+update_config.json
+.updatetest/
+
+# Generated at build time by build.py (manifest URLs + public signing key)
+update_config_baked.py
+
+# Graphify knowledge graph output — regenerated on every `graphify` run
+graphify-out/
+.graphifyignore
+
+# Auto-Sync DOM capture output (sanitized, but still local-only)
+auto_sync_capture/
+
+# Appwrite Skills (installed via npx skills add) — regenerated, not source
+.agents/
+.claude/skills/appwrite-*
+
+# Appwrite function build artifacts
+appwrite/functions/*/code.tar.gz

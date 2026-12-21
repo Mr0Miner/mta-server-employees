@@ -1,0 +1,399 @@
+"""Build the project into a standalone Windows executable.
+
+Two commands:
+
+1. **Build** (default) — ``python build.py``
+   Output to ``Compile/MTA Employees.exe``.
+
+2. **Publish a release** — ``python build.py publish --version 1.1.0 --url <url>``
+   Zips the built exe and writes a signed ``manifest.json`` next to it.  Upload
+   both to the update bucket so installed clients can pull it.
+
+The build excludes Playwright and the Qt bindings; the shipped exe is ~45 MB
+rather than ~160 MB.  Playwright is delivered at runtime as an on-demand
+content package (see ``content_packages.py``).
+
+Run it from the project root (where ``main.py`` lives) or just double-click it.
+
+Requirements: ``pyinstaller`` installed (``pip install pyinstaller``).
+Publishing additionally needs 7-Zip on PATH and a signing key generated with
+``python tools/sign_update.py keygen``.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import sys
+
+# --- Configuration ----------------------------------------------------------
+HERE = os.path.dirname(os.path.abspath(__file__))
+ENTRY = os.path.join(HERE, "main.py")
+APP_NAME = "MTA Employees"
+ICON_PATH = os.path.join(HERE, "assets", "icon.ico")
+ASSETS_DIR = os.path.join(HERE, "assets")
+
+DIST_DIR = os.path.join(HERE, "Compile")
+FULL_DIST = DIST_DIR
+
+UPDATE_CONFIG_NAME = "update_config_baked.py"
+DOTENV_NAME = ".env"
+
+# Version stamped into every build. Bump this when releasing; the manifest
+# published for a release must carry a HIGHER version or clients will ignore it.
+APP_VERSION = "1.3.0"
+
+# Public Ed25519 update-signing key, read from update_signing.key.pub at build
+# time so it cannot drift from the key that actually signed the releases.
+# Generate one with:  python tools/sign_update.py keygen
+PUBLIC_KEY_FILE = "update_signing.key.pub"
+
+# Modules that must never reach the shipped exe. Anything listed here has to be
+# genuinely unused at runtime — check with `grep -rn "<name>" --include=*.py .`
+# before adding to this list, or the app will break at runtime rather than at
+# build time. The Qt bindings are the big win (~110 MB); the rest is dev/test
+# tooling that PyInstaller otherwise picks up because it is installed locally.
+EXCLUDED_MODULES = (
+    # Qt bindings — this is a pure-Tkinter app, none of these are imported.
+    "PySide6", "PyQt5", "PyQt6", "shiboken6",
+    # Dev / test / packaging tooling that is never imported at runtime.
+    "pytest", "_pytest", "py", "pluggy", "iniconfig",
+    "jinja2", "markupsafe", "docutils", "pygments",
+    "tornado", "pexpect", "ptyprocess", "autocommand",
+    "setuptools", "pkg_resources", "pip",
+    "IPython", "nbformat", "nbconvert",
+)
+
+
+def _read_dotenv(path: str) -> dict[str, str]:
+    """Minimal .env reader — avoids a python-dotenv dependency at build time."""
+    values: dict[str, str] = {}
+    if not os.path.isfile(path):
+        return values
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            for raw in handle:
+                line = raw.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                if line.lower().startswith("export "):
+                    line = line[7:].strip()
+                key, _, value = line.partition("=")
+                value = value.strip().strip('"').strip("'")
+                values[key.strip()] = value
+    except OSError as exc:
+        _log(f"WARNING: could not read {DOTENV_NAME}: {exc}")
+    return values
+
+
+def _read_public_key() -> str:
+    """Read the public half of the update signing key from disk."""
+    path = os.path.join(HERE, PUBLIC_KEY_FILE)
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            return handle.read().strip()
+    except OSError:
+        return ""
+
+
+def _write_update_config() -> str | None:
+    """Generate update_config_baked.py holding the public update settings.
+
+    Carries only public material: the manifest URLs and the Ed25519 *public*
+    key.  The private signing key never enters the build.
+    """
+    values = _read_dotenv(os.path.join(HERE, DOTENV_NAME))
+    manifest_url = values.get("MTA_UPDATE_URL", "").strip()
+    content_url = values.get("MTA_CONTENT_URL", "").strip()
+
+    if not manifest_url:
+        _log(
+            "WARNING: MTA_UPDATE_URL is not set in .env — this build will ship "
+            "without in-app updates. Set it to the public manifest URL on your "
+            "update bucket and rebuild."
+        )
+        return None
+
+    public_key = _read_public_key()
+    if not public_key:
+        _log(
+            "WARNING: no public signing key found — the updater will refuse every "
+            "manifest (it fails closed). Run `python tools/sign_update.py keygen`."
+        )
+
+    path = os.path.join(HERE, UPDATE_CONFIG_NAME)
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write(
+            '"""Generated by build.py — do not edit, do not commit.\n\n'
+            "Public update endpoints and the Ed25519 public key used to verify\n"
+            "release manifests. The private signing key is never bundled.\n"
+            '"""\n\n'
+            f"VERSION = {APP_VERSION!r}\n"
+            f"MANIFEST_URL = {manifest_url!r}\n"
+            f"CONTENT_MANIFEST_URL = {content_url!r}\n"
+            f"PUBLIC_KEY = {public_key!r}\n"
+        )
+    _log(f"generated {UPDATE_CONFIG_NAME} (v{APP_VERSION}, updater enabled)")
+    return path
+
+
+def _cleanup_update_config() -> None:
+    """Remove the generated update_config_baked.py after the build."""
+    path = os.path.join(HERE, UPDATE_CONFIG_NAME)
+    if os.path.exists(path):
+        try:
+            os.remove(path)
+            _log(f"removed {os.path.relpath(path, HERE)}")
+        except OSError as exc:  # pragma: no cover
+            _log(f"WARNING: could not remove {UPDATE_CONFIG_NAME}: {exc}")
+
+
+def _log(message: str) -> None:
+    print(f"[build] {message}")
+
+
+def _pyinstaller_cmd(
+    dist_dir: str,
+    work_dir: str,
+    spec_dir: str,
+    add_data: list[tuple[str, str]] | None = None,
+) -> list[str]:
+    """Shared PyInstaller argument list for both profiles."""
+    cmd = [
+        sys.executable, "-m", "PyInstaller",
+        "--noconfirm",
+        "--onefile",
+        "--windowed",
+        "--name", APP_NAME,
+        "--icon", ICON_PATH,
+        "--paths", HERE,
+        "--distpath", dist_dir,
+        "--workpath", work_dir,
+        "--specpath", spec_dir,
+    ]
+    # Ensure requests + certifi are bundled for the licensing client,
+    # winotify for the optional Windows notification backend (imported lazily,
+    # so PyInstaller misses it), and cryptography for update signature checks.
+    cmd += [
+        "--hidden-import", "requests", "--hidden-import", "certifi",
+        "--hidden-import", "winotify", "--hidden-import", "cryptography",
+    ]
+    # Playwright is deliberately EXCLUDED from the core build: its bundled
+    # driver (node.exe) alone is ~89 MB, and auto_sync_service prefers a system
+    # Chrome/Edge anyway. It is offered at runtime as an on-demand content
+    # package — see content_packages.py.
+    cmd += ["--exclude-module", "playwright"]
+
+    # These pull in large trees that this Tkinter app never touches. PySide6 +
+    # Qt5Gui + the software-OpenGL fallback alone are ~110 MB, and they enter
+    # only because the dev machine has them installed and something imports
+    # them lazily. Excluding them keeps the shipped exe close to the 50 MB
+    # target instead of ~160 MB.
+    for module in EXCLUDED_MODULES:
+        cmd += ["--exclude-module", module]
+    # update_config is generated just before the build; bundle it as a module
+    # so the updater can import it at runtime.
+    for generated in (UPDATE_CONFIG_NAME,):
+        if os.path.isfile(os.path.join(HERE, generated)):
+            cmd += ["--hidden-import", os.path.splitext(generated)[0]]
+    for src, dst in add_data or []:
+        cmd += ["--add-data", f"{src};{dst}"]
+    # Bundle the app icons so window / toast icon lookups resolve at runtime
+    # under sys._MEIPASS (the exe's own --icon resource is not a file on disk).
+    cmd += ["--add-data", f"{ASSETS_DIR};assets"]
+    cmd.append(ENTRY)
+    return cmd
+
+
+def _clean(dist_dir: str) -> None:
+    """Remove a previous executable + PyInstaller scratch files for a profile."""
+    exe_path = os.path.join(dist_dir, f"{APP_NAME}.exe")
+    spec_path = os.path.join(dist_dir, f"{APP_NAME}.spec")
+    work_dir = os.path.join(dist_dir, "build")
+
+    removed = False
+    for path in (exe_path, spec_path):
+        if os.path.exists(path):
+            try:
+                os.remove(path)
+                _log(f"removed {os.path.relpath(path, HERE)}")
+                removed = True
+            except OSError as exc:  # pragma: no cover - permission edge case
+                _log(f"WARNING: could not remove {path}: {exc}")
+
+    if os.path.isdir(work_dir):
+        try:
+            shutil.rmtree(work_dir)
+            _log(f"removed {os.path.relpath(work_dir, HERE)}")
+            removed = True
+        except OSError as exc:  # pragma: no cover
+            _log(f"WARNING: could not remove {work_dir}: {exc}")
+
+    if not removed:
+        _log("nothing to clean (fresh build)")
+
+
+def _build_profile(
+    label: str,
+    dist_dir: str,
+    work_dir: str,
+    spec_dir: str,
+    add_data: list[tuple[str, str]] | None = None,
+) -> int:
+    if not os.path.isfile(ENTRY):
+        _log(f"ERROR: entry point not found: {ENTRY}")
+        return 1
+
+    os.makedirs(dist_dir, exist_ok=True)
+
+    cmd = _pyinstaller_cmd(dist_dir, work_dir, spec_dir, add_data)
+
+    _log(f"--- {label} build ---")
+    _log(" ".join(cmd))
+
+    try:
+        return subprocess.call(cmd)
+    except FileNotFoundError:
+        _log("ERROR: PyInstaller not found. Install it with: pip install pyinstaller")
+        return 1
+
+
+def build_full() -> int:
+    work_dir = os.path.join(FULL_DIST, "build")
+    spec_dir = FULL_DIST
+    _clean(FULL_DIST)
+    _write_update_config()
+    try:
+        code = _build_profile("FULL", FULL_DIST, work_dir, spec_dir)
+    finally:
+        _cleanup_update_config()
+    exe_path = os.path.join(FULL_DIST, f"{APP_NAME}.exe")
+    if code == 0 and os.path.isfile(exe_path):
+        size_mb = os.path.getsize(exe_path) / (1024 * 1024)
+        _log(f"BUILD OK -> {os.path.relpath(exe_path, HERE)}  ({size_mb:.1f} MB)")
+    elif code == 0:
+        _log("BUILD finished but executable not found; check output above.")
+    else:
+        _log(f"BUILD FAILED (PyInstaller exit code {code})")
+    return code
+
+
+def _zip_exe(parent: str, inner: str, zip_path: str) -> bool:
+    """Zip the executable, preferring 7-Zip for speed and falling back to stdlib.
+
+    The exe is one large incompressible blob, so 7-Zip only buys speed here, not
+    a smaller archive — the stdlib fallback keeps releases possible on a machine
+    without 7-Zip installed.
+    """
+    import subprocess as sp
+    import zipfile
+
+    source = os.path.join(parent, inner)
+    if not os.path.isfile(source):
+        _log(f"ERROR: {inner} not found in {parent}")
+        return False
+
+    try:
+        code = sp.call(["7z", "a", "-tzip", "-mx=5", zip_path, inner], cwd=parent)
+        if code == 0 and os.path.isfile(zip_path):
+            return True
+        _log("7z unavailable or failed — falling back to the stdlib zipper")
+    except FileNotFoundError:
+        _log("7z not on PATH — using the stdlib zipper (slower)")
+
+    try:
+        # The updater extracts with a plain zipfile, so compression level only
+        # affects upload time.
+        with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED, compresslevel=1) as zf:
+            zf.write(source, inner)
+        return True
+    except OSError as exc:
+        _log(f"ERROR: could not create {zip_path}: {exc}")
+        return False
+
+
+def publish(exe_path: str, version: str, notes: str, url: str, channel: str) -> int:
+    """Zip a built exe and emit a signed, ready-to-upload manifest.
+
+    The output pair (zip + manifest.json) is what gets uploaded to the update
+    bucket.  The manifest is signed with the local private key, which must
+    exist but is never committed.
+    """
+    import subprocess as sp
+
+    if not os.path.isfile(exe_path):
+        _log(f"ERROR: executable not found: {exe_path}")
+        return 1
+    if version != APP_VERSION:
+        _log(
+            f"ERROR: manifest version {version} does not match the built version "
+            f"{APP_VERSION}. They must be identical — you just built {APP_VERSION}, "
+            f"so publish {APP_VERSION}."
+        )
+        return 1
+
+    out_dir = os.path.join(DIST_DIR, "release")
+    os.makedirs(out_dir, exist_ok=True)
+    zip_path = os.path.join(out_dir, f"{APP_NAME}-{version}.zip")
+
+    if os.path.isfile(zip_path):
+        os.remove(zip_path)
+
+    parent = os.path.dirname(os.path.abspath(exe_path))
+    inner = f"{APP_NAME}.exe"
+    _log(f"zipping {inner} -> {os.path.relpath(zip_path, HERE)}")
+    if not _zip_exe(parent, inner, zip_path):
+        return 1
+
+    manifest_path = os.path.join(out_dir, "manifest.json")
+    signer = os.path.join(HERE, "tools", "sign_update.py")
+    code = sp.call(
+        [
+            sys.executable, signer, "sign", zip_path,
+            "--version", version,
+            "--url", url,
+            "--notes", notes,
+            "--channel", channel,
+            "--out", manifest_path,
+        ]
+    )
+    if code != 0:
+        _log("ERROR: signing failed (is update_signing.key present?)")
+        return code
+
+    _log("--- release ready ---")
+    _log(f"  {os.path.relpath(zip_path, HERE)}")
+    _log(f"  {os.path.relpath(manifest_path, HERE)}")
+    _log("")
+    _log("Upload BOTH to the update bucket, then bump APP_VERSION in build.py")
+    _log("for the next build.")
+    return 0
+
+
+def main() -> int:
+    _log(f"project root: {HERE}")
+    args = sys.argv[1:]
+
+    if args and args[0].lower() == "publish":
+        import argparse
+
+        parser = argparse.ArgumentParser(
+            prog="build.py publish", description="Package and sign a release."
+        )
+        parser.add_argument("publish", nargs="?", help=argparse.SUPPRESS)
+        parser.add_argument("--version", required=True, help="version being released")
+        parser.add_argument(
+            "--url", required=True, help="public URL of the zip once uploaded"
+        )
+        parser.add_argument("--notes", default="")
+        parser.add_argument("--channel", default="stable")
+        opt = parser.parse_args()
+        exe = os.path.join(FULL_DIST, f"{APP_NAME}.exe")
+        return publish(exe, opt.version, opt.notes, opt.url, opt.channel)
+
+    return build_full()
+
+
+if __name__ == "__main__":
+    sys.exit(main())
