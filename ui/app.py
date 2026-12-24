@@ -2,6 +2,7 @@ import ttkbootstrap as ttk
 
 from core.app_settings import AppSettings
 from services.backup_service import BackupService
+from services.payroll_service import PayrollService
 from core.database import Database
 from services.employee_service import EmployeeService
 from core.i18n import I18n
@@ -11,6 +12,7 @@ from ui.dashboard_tab import DashboardTab
 from ui.employees_tab import EmployeesTab
 from ui.logs_tab import LogsTab
 from ui.messages_tab import MessagesTab
+from ui.payroll_tab import PayrollTab
 from ui.notification import init_notifications
 from ui.settings_tab import SettingsTab
 from ui.shift_tab import ShiftTab
@@ -24,7 +26,7 @@ except Exception:
 
 
 class EmployeeManagementApp:
-    TAB_KEYS = ["tab.dashboard", "tab.employees", "tab.shifts", "tab.logs", "tab.messages", "tab.settings"]
+    TAB_KEYS = ["tab.dashboard", "tab.employees", "tab.shifts", "tab.payroll", "tab.logs", "tab.messages", "tab.settings"]
 
     def __init__(self):
         self.settings = AppSettings()
@@ -67,6 +69,7 @@ class EmployeeManagementApp:
         self.db = Database()
         self.service = EmployeeService(self.db)
         self.shift_service = ShiftService(self.db)
+        self.payroll_service = PayrollService(self.db, self.settings)
 
         # Initialize custom locations from settings
         from core.constants import set_custom_locations
@@ -114,6 +117,13 @@ class EmployeeManagementApp:
             self.shift_service,
             self.i18n,
             self.refresh_all,
+            settings=self.settings,
+            root=self.root,
+        )
+        self.payroll_tab = PayrollTab(
+            self.frames["tab.payroll"],
+            self.payroll_service,
+            self.i18n,
             settings=self.settings,
             root=self.root,
         )
@@ -251,6 +261,7 @@ class EmployeeManagementApp:
         self.employees_tab.apply_language()
         self.shift_tab.apply_language()
         self.logs_tab.apply_language()
+        self.payroll_tab.apply_language()
         self.messages_tab.apply_language()
         self.settings_tab.apply_language()
 
@@ -259,6 +270,7 @@ class EmployeeManagementApp:
         self.employees_tab.refresh_list()
         self.shift_tab.refresh()
         self.logs_tab.refresh()
+        self.payroll_tab.refresh()
 
     def _on_close(self) -> None:
         try:

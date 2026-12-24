@@ -20,6 +20,7 @@ MTA Server Employees is an employee management system for managing staff, shifts
 - **Dark/light themes** — toggle in Settings.
 - **Multi-language** — English and Persian (Farsi) UI; switch in Settings → Language.
 - **Activity logs** — chronological log of all actions.
+- **Payroll (حقوق)** — per-member payroll from activity data (manual entry or auto-fetch from the site), configurable per-unit amounts and fixed salaries by rank, and a final list with the top three. The leader (rank 9) is excluded.
 - **Onboarding** — a guided tour shown on first launch, with a language prompt before the tour starts.
 - **Notifications** — in-app toasts or native Windows notifications.
 

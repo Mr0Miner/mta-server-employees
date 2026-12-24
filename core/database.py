@@ -77,6 +77,21 @@ class Database:
             """
         )
         self._migrate_shifts_table(cur)
+        # Payroll (حقوق) entered per member; deleted with the employee.
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS payroll_entries(
+                employee_id INTEGER PRIMARY KEY,
+                activity_panel INTEGER NOT NULL DEFAULT 0,
+                mini_rp INTEGER NOT NULL DEFAULT 0,
+                gst INTEGER NOT NULL DEFAULT 0,
+                shifts INTEGER NOT NULL DEFAULT 0,
+                afdbl INTEGER NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL,
+                FOREIGN KEY (employee_id) REFERENCES employees(id) ON DELETE CASCADE
+            )
+            """
+        )
         self.conn.commit()
 
     def _migrate_logs_table(self, cur: sqlite3.Cursor) -> None:
@@ -638,6 +653,58 @@ class Database:
             self.conn.commit()
         except sqlite3.Error:
             pass
+
+    # --- Payroll entries ---------------------------------------------------
+    def get_payroll_entries(self) -> Dict[int, Dict[str, int]]:
+        """Return ``{employee_id: {field: value}}`` for every saved entry."""
+        with self._lock:
+            rows = self.conn.execute(
+                "SELECT employee_id, activity_panel, mini_rp, gst, shifts, afdbl "
+                "FROM payroll_entries"
+            ).fetchall()
+        return {
+            int(r["employee_id"]): {
+                "activity_panel": int(r["activity_panel"]),
+                "mini_rp": int(r["mini_rp"]),
+                "gst": int(r["gst"]),
+                "shifts": int(r["shifts"]),
+                "afdbl": int(r["afdbl"]),
+            }
+            for r in rows
+        }
+
+    def upsert_payroll_entry(self, employee_id: int, values: Dict[str, int], updated_at: str) -> None:
+        with self._lock:
+            self.conn.execute(
+                """
+                INSERT INTO payroll_entries
+                    (employee_id, activity_panel, mini_rp, gst, shifts, afdbl, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(employee_id) DO UPDATE SET
+                    activity_panel = excluded.activity_panel,
+                    mini_rp = excluded.mini_rp,
+                    gst = excluded.gst,
+                    shifts = excluded.shifts,
+                    afdbl = excluded.afdbl,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    employee_id,
+                    int(values["activity_panel"]),
+                    int(values["mini_rp"]),
+                    int(values["gst"]),
+                    int(values["shifts"]),
+                    int(values["afdbl"]),
+                    updated_at,
+                ),
+            )
+            self.conn.commit()
+
+    def clear_payroll_entries(self) -> int:
+        with self._lock:
+            cur = self.conn.execute("DELETE FROM payroll_entries")
+            self.conn.commit()
+            return cur.rowcount
 
     def add_employees_batch(self, employees: List[Employee]) -> List[int]:
         if not employees:

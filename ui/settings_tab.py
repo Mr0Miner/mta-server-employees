@@ -2,7 +2,7 @@ from typing import Callable, Optional
 
 import tkinter as tk
 import ttkbootstrap as ttk
-from ttkbootstrap.constants import INFO, PRIMARY, SECONDARY, SUCCESS, WARNING
+from ttkbootstrap.constants import DANGER, INFO, PRIMARY, SECONDARY, SUCCESS, WARNING
 
 from services.backup_service import BackupError, BackupService
 from core.i18n import I18n
@@ -256,6 +256,10 @@ class SettingsTab:
         # --- Automation (shift auto-paste) ---------------------------------
         if self.settings is not None:
             self._build_automation(scrollable_frame)
+
+        # --- Payroll amounts (حقوق) ----------------------------------------
+        if self.settings is not None:
+            self._build_payroll(scrollable_frame)
 
         # --- Onboarding Tutorial -------------------------------------------
         self._build_onboarding_tutorial(scrollable_frame)
@@ -556,6 +560,101 @@ class SettingsTab:
 
         self.target_status = ttk.Label(auto_body, text="", bootstyle=INFO)
         self.target_status.pack(anchor="w")
+
+    def _build_payroll(self, container: ttk.Frame) -> None:
+        """Payroll amounts: per-unit rates, fixed salary per rank, activity URL."""
+        from core.payroll import PAYABLE_RANKS
+
+        frame, body = label_frame(container, self.i18n.t("settings.payroll"), pad=15)
+        frame.pack(fill="x", pady=(0, 15))
+        ttk.Label(body, text=self.i18n.t("settings.payroll_hint"), wraplength=560,
+                  bootstyle=SECONDARY).pack(anchor="w", pady=(0, 8))
+
+        current = self.settings.payroll
+        self._payroll_vars: dict = {}
+        rates = ttk.Frame(body)
+        rates.pack(fill="x")
+        rate_rows = (
+            ("shift_amount", "settings.payroll_shift"),
+            ("mini_rp_amount", "settings.payroll_mini_rp"),
+            ("gst_amount", "settings.payroll_gst"),
+            ("afdbl_amount", "settings.payroll_afdbl"),
+        )
+        for row, (key, label_key) in enumerate(rate_rows):
+            ttk.Label(rates, text=self.i18n.t(label_key)).grid(row=row, column=0, sticky="w", pady=3)
+            var = ttk.StringVar(value=str(current[key]))
+            self._payroll_vars[key] = var
+            ttk.Entry(rates, textvariable=var, width=20).grid(row=row, column=1, sticky="w", padx=(10, 0), pady=3)
+
+        ttk.Separator(body).pack(fill="x", pady=10)
+        ttk.Label(body, text=self.i18n.t("settings.payroll_fixed"), font=("Segoe UI", 10, "bold")).pack(anchor="w")
+        ttk.Label(body, text=self.i18n.t("settings.payroll_fixed_hint"), wraplength=560,
+                  bootstyle=SECONDARY).pack(anchor="w", pady=(0, 6))
+        fixed_grid = ttk.Frame(body)
+        fixed_grid.pack(fill="x")
+        for index, rank in enumerate(PAYABLE_RANKS):
+            col = (index % 2) * 2
+            row = index // 2
+            ttk.Label(fixed_grid, text=self.i18n.job_label(rank)).grid(
+                row=row, column=col, sticky="w", pady=3, padx=(0, 6))
+            var = ttk.StringVar(value=str(current["fixed_salaries"].get(str(rank), 0)))
+            self._payroll_vars[f"fixed_{rank}"] = var
+            ttk.Entry(fixed_grid, textvariable=var, width=16).grid(
+                row=row, column=col + 1, sticky="w", padx=(0, 24), pady=3)
+
+        ttk.Separator(body).pack(fill="x", pady=10)
+        ttk.Label(body, text=self.i18n.t("settings.payroll_url")).pack(anchor="w", pady=(0, 4))
+        self._payroll_url_var = ttk.StringVar(value=current["activity_url"])
+        ttk.Entry(body, textvariable=self._payroll_url_var).pack(fill="x", pady=(0, 4))
+        ttk.Label(body, text=self.i18n.t("settings.payroll_url_hint"), wraplength=560,
+                  bootstyle=SECONDARY).pack(anchor="w", pady=(0, 8))
+
+        self.payroll_status = ttk.Label(body, text="", bootstyle=INFO)
+        self.payroll_status.pack(anchor="w", pady=(0, 6))
+        ttk.Button(body, text=self.i18n.t("settings.payroll_save"), bootstyle=PRIMARY,
+                   command=self._save_payroll).pack(anchor="w")
+
+    def _save_payroll(self) -> None:
+        """Validate every amount as a whole number, then persist them all at once."""
+        from core.payroll import PAYABLE_RANKS, parse_count
+
+        t = self.i18n.t
+        labels = {
+            "shift_amount": t("settings.payroll_shift"),
+            "mini_rp_amount": t("settings.payroll_mini_rp"),
+            "gst_amount": t("settings.payroll_gst"),
+            "afdbl_amount": t("settings.payroll_afdbl"),
+        }
+        data: dict = {"fixed_salaries": {}}
+        try:
+            for key in ("shift_amount", "mini_rp_amount", "gst_amount", "afdbl_amount"):
+                data[key] = parse_count(self._payroll_vars[key].get())
+            for rank in PAYABLE_RANKS:
+                value = self._payroll_vars[f"fixed_{rank}"].get().strip() or "0"
+                data["fixed_salaries"][str(rank)] = parse_count(value)
+        except ValueError:
+            bad_label = next(
+                (labels[k] for k in labels if not self._is_whole(self._payroll_vars[k].get())),
+                t("settings.payroll_fixed"),
+            )
+            self.payroll_status.configure(
+                text=t("settings.payroll_err_number", field=bad_label), bootstyle=DANGER)
+            return
+
+        data["activity_url"] = self._payroll_url_var.get().strip()
+        self.settings.payroll = data
+        self.payroll_status.configure(text=t("settings.payroll_saved"), bootstyle=SUCCESS)
+        self.parent.after(2500, lambda: self.payroll_status.configure(text=""))
+        self.on_change()
+
+    @staticmethod
+    def _is_whole(text: str) -> bool:
+        from core.payroll import parse_count
+        try:
+            parse_count(text)
+            return True
+        except ValueError:
+            return False
 
     def _add_custom_location(self) -> None:
         """Add a new custom location to the list."""

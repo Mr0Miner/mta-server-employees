@@ -4,6 +4,7 @@ import json
 import os
 
 from core.paths import data_path
+from core.payroll import normalize_payroll_settings
 
 SETTINGS_FILE = "settings.json"
 
@@ -366,6 +367,19 @@ class AppSettings:
             elif 1 <= rk <= 9 and v:
                 cleaned[str(rk)] = str(v).strip()[:60]
         self.data["custom_rank_names"] = cleaned
+        self.save()
+
+    # -- Payroll (حقوق) ----------------------------------------------------
+    # Per-unit amounts, fixed salaries by rank and the activity-page URL used
+    # by auto-fetch. Stored as plain numbers/strings; no secrets live here.
+
+    @property
+    def payroll(self) -> dict:
+        return normalize_payroll_settings(self.data.get("payroll"))
+
+    @payroll.setter
+    def payroll(self, value: dict) -> None:
+        self.data["payroll"] = normalize_payroll_settings(value)
         self.save()
 
     # -- Onboarding --------------------------------------------------------
