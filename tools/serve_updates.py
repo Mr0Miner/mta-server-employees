@@ -2,7 +2,7 @@
 
 Serves a directory over HTTP with Range support so the whole update flow
 (check -> download -> resume -> verify) can be exercised before anything is
-uploaded to Supabase Storage.
+uploaded to a public HTTP endpoint (e.g. https://YourDomain.com/updates/).
 
 Usage:
     python tools/serve_updates.py <dir> [--port 8765]

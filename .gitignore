@@ -44,9 +44,5 @@ graphify-out/
 # Auto-Sync DOM capture output (sanitized, but still local-only)
 auto_sync_capture/
 
-# Appwrite Skills (installed via npx skills add) — regenerated, not source
+# Agent tool artifacts
 .agents/
-.claude/skills/appwrite-*
-
-# Appwrite function build artifacts
-appwrite/functions/*/code.tar.gz

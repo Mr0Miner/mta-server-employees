@@ -306,22 +306,11 @@ Dialog for the in-app update check and the on-demand content download. Calls `up
 ### 7.1 `.env`
 
 ```
-MTA_SUPABASE_URL       # Supabase project URL
-MTA_SUPABASE_ANON_KEY  # Anon API key
-MTA_UPDATE_URL         # manifest.json URL on the update bucket
-MTA_CONTENT_URL        # content.json URL on the update bucket
-ADMIN_USERNAME         # vestigial — the admin/login gate was removed; no code reads this
-ADMIN_PASSWORD         # vestigial — the admin/login gate was removed; no code reads this
-SUPABASE_URL           # duplicate of MTA_SUPABASE_URL
-SUPABASE_SERVICE_ROLE_KEY  # service-role key (high-privilege; never commit)
-APPWRITE_ENDPOINT      # Appwrite cloud endpoint
-APPWRITE_PROJECT_ID    # Appwrite project ID
-APPWRITE_ACCOUNT_ID    # Appwrite account ID
-APPWRITE_DATABASE_ID   # Appwrite database ID
-APPWRITE_API_KEY       # Appwrite API key (never commit)
+MTA_UPDATE_URL   # manifest.json URL on your update host (e.g. https://YourDomain.com/updates/manifest.json)
+MTA_CONTENT_URL  # content.json URL on your update host (e.g. https://YourDomain.com/updates/content.json)
 ```
 
-> **Security note**: `.env` is gitignored. The `SUPABASE_SERVICE_ROLE_KEY` and `APPWRITE_API_KEY` values are high-privilege; rotate them if exposed.
+> `.env` is gitignored and not committed to the repository.
 
 ### 7.2 `settings.json`
 
@@ -659,22 +648,11 @@ python build.py publish --version 1.3.0 \
 ### ۷.۱ `.env`
 
 ```
-MTA_SUPABASE_URL       # URL پروژه Supabase
-MTA_SUPABASE_ANON_KEY  # کلید anon API
-MTA_UPDATE_URL         # آدرس manifest.json روی bucket بروزرسانی
-MTA_CONTENT_URL        # آدرس content.json روی bucket بروزرسانی
-ADMIN_USERNAME         # متروکه — گیت/لگین admin حذف شده؛ کدی این را نمی‌خواند
-ADMIN_PASSWORD         # متروکه — گیت/لگین admin حذف شده؛ کدی این را نمی‌خواند
-SUPABASE_URL           # تکرار MTA_SUPABASE_URL
-SUPABASE_SERVICE_ROLE_KEY  # کلید service-role (حساسیت بالا؛ هرگز commit نشود)
-APPWRITE_ENDPOINT      # endpoint ابر Appwrite
-APPWRITE_PROJECT_ID    # ID پروژه Appwrite
-APPWRITE_ACCOUNT_ID    # ID حساب Appwrite
-APPWRITE_DATABASE_ID   # ID دیتابیس Appwrite
-APPWRITE_API_KEY       # کلید API Appwrite (هرگز commit نشود)
+MTA_UPDATE_URL   # آدرس manifest.json روی host بروزرسانی (مثلاً https://YourDomain.com/updates/manifest.json)
+MTA_CONTENT_URL  # آدرس content.json روی host بروزرسانی (مثلاً https://YourDomain.com/updates/content.json)
 ```
 
-> **نکته امنیتی**: `.env` gitignored است. مقادیر `SUPABASE_SERVICE_ROLE_KEY` و `APPWRITE_API_KEY` حساسیت بالایی دارند؛ اگر لو رفته‌اند، حتماً rotate کنید.
+> `.env` gitignored است و در گیت commmit نمی‌شود.
 
 ### ۷.۲ `settings.json`
 

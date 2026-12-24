@@ -1,9 +1,10 @@
 """Fetch and interpret the update manifest.
 
-The manifest is a small JSON document served from a public Supabase Storage
-bucket.  It is *untrusted input*: every field is treated as attacker-controlled
-until :mod:`update_verify` has checked the signature.  Nothing in this module
-writes to disk or executes anything.
+The manifest is a small JSON document served from a public HTTP endpoint
+(e.g. ``https://YourDomain.com/updates/manifest.json``).  It is *untrusted
+input*: every field is treated as attacker-controlled until :mod:`update_verify`
+has checked the signature.  Nothing in this module writes to disk or executes
+anything.
 """
 
 from __future__ import annotations

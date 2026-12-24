@@ -45,11 +45,11 @@ MTA Server Employees is an employee management system for managing staff, shifts
    ```bash
    pip install -r requirements.txt
    ```
-4. Set environment variables (optional, for update endpoints and Supabase/Appwrite backends):
+4. Set environment variables (optional, for the update endpoint):
    Create or edit `.env` in the project root:
    ```
-   MTA_UPDATE_URL=https://<your-bucket>/manifest.json
-   MTA_CONTENT_URL=https://<your-bucket>/content.json
+   MTA_UPDATE_URL=https://YourDomain.com/updates/manifest.json
+   MTA_CONTENT_URL=https://YourDomain.com/updates/content.json
    ```
 5. Run the application:
    ```bash
@@ -68,7 +68,7 @@ All runtime data is anchored next to the executable (frozen build) or the projec
 | `employees.db` | SQLite database (employees, shifts, logs) |
 | `backups/` | Exported database backups (user-generated) |
 | `browser_data/` | Persistent Playwright browser profile (auto-sync feature) |
-| `.env` | Environment variables (update URLs, Supabase/Appwrite credentials) — **not committed** |
+| `.env` | Environment variables (update URLs) — **not committed** |
 
 ### Settings Reference
 
@@ -119,15 +119,15 @@ This zips the exe, signs a `manifest.json` with the Ed25519 private key, and wri
 
 #### One-time update infrastructure setup
 
-1. Create a public Supabase Storage bucket (e.g. `updates/`).
+1. Create a public HTTP endpoint (e.g. a bucket on your hosting service, path `updates/`).
 2. Generate a signing key (private key is gitignored; public key is committed):
    ```bash
    python tools/sign_update.py keygen
    ```
 3. Add to `.env`:
    ```
-   MTA_UPDATE_URL=https://<project>.supabase.co/storage/v1/object/public/updates/manifest.json
-   MTA_CONTENT_URL=https://<project>.supabase.co/storage/v1/object/public/updates/content.json
+   MTA_UPDATE_URL=https://YourDomain.com/updates/manifest.json
+   MTA_CONTENT_URL=https://YourDomain.com/updates/content.json
    ```
 4. Rebuild — `build.py` bakes the URLs and public key into the exe.
 
@@ -270,11 +270,11 @@ MTA Server Employees (MTA Employee Management) یک سیستم مدیریت پر
    ```bash
    pip install -r requirements.txt
    ```
-4. متغیرهای محیطی را تنظیم کنید (اختیاری، برای آدرس‌های بروزرسانی و بک‌اند Supabase/Appwrite):
+4. متغیرهای محیطی را تنظیم کنید (اختیاری، برای آدرس‌های بروزرسانی):
    فایل `.env` را در ریشه پروژه ایجاد یا ویرایش کنید:
    ```
-   MTA_UPDATE_URL=https://<your-bucket>/manifest.json
-   MTA_CONTENT_URL=https://<your-bucket>/content.json
+   MTA_UPDATE_URL=https://YourDomain.com/updates/manifest.json
+   MTA_CONTENT_URL=https://YourDomain.com/updates/content.json
    ```
 5. برنامه را اجرا کنید:
    ```bash
@@ -293,7 +293,7 @@ MTA Server Employees (MTA Employee Management) یک سیستم مدیریت پر
 | `employees.db` | پایگاه داده SQLite (پرسنل، شیفت‌ها، لاگ) |
 | `backups/` | پشتیبان‌های export‌شده دیتابیس (توسط کاربر) |
 | `browser_data/` | پروفایل مرورگر Playwright دائمی (ویژگی auto-sync) |
-| `.env` | متغیرهای محیطی (URL بروزرسانی، اعتماد‌های Supabase/Appwrite) — **در گیت نیست** |
+| `.env` | متغیرهای محیطی (URLهای بروزرسانی) — **در گیت نیست** |
 
 ### مرجع تنظیمات
 
@@ -344,15 +344,15 @@ python build.py publish --version 1.1.0 \
 
 #### تنظیمات زیرساخت بروزرسانی (یک‌بار)
 
-1. یک Supabase Storage bucket عمومی (مثلاً `updates/`) بسازید.
+1. یک endpoint عمومی HTTP بسازید (مثلاً یک bucket روی hosting خودتان، با مسیر `updates/`).
 2. یک کلید امضا تولید کنید (کلید خصوصی gitignored است؛ کلید عمومی committed است):
    ```bash
    python tools/sign_update.py keygen
    ```
 3. به `.env` اضافه کنید:
    ```
-   MTA_UPDATE_URL=https://<project>.supabase.co/storage/v1/object/public/updates/manifest.json
-   MTA_CONTENT_URL=https://<project>.supabase.co/storage/v1/object/public/updates/content.json
+   MTA_UPDATE_URL=https://YourDomain.com/updates/manifest.json
+   MTA_CONTENT_URL=https://YourDomain.com/updates/content.json
    ```
 4. دوباره build کنید — `build.py` URLها و کلید عمومی را در exe baked می‌کند.
 
