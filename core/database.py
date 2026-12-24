@@ -86,12 +86,16 @@ class Database:
                 mini_rp INTEGER NOT NULL DEFAULT 0,
                 gst INTEGER NOT NULL DEFAULT 0,
                 shifts INTEGER NOT NULL DEFAULT 0,
-                afdbl INTEGER NOT NULL DEFAULT 0,
+                fw INTEGER NOT NULL DEFAULT 0,
                 updated_at TEXT NOT NULL,
                 FOREIGN KEY (employee_id) REFERENCES employees(id) ON DELETE CASCADE
             )
             """
         )
+        # Development builds created this table with an "afdbl" column; rename it.
+        payroll_cols = {row[1] for row in cur.execute("PRAGMA table_info(payroll_entries)")}
+        if "afdbl" in payroll_cols and "fw" not in payroll_cols:
+            cur.execute("ALTER TABLE payroll_entries RENAME COLUMN afdbl TO fw")
         self.conn.commit()
 
     def _migrate_logs_table(self, cur: sqlite3.Cursor) -> None:
@@ -659,7 +663,7 @@ class Database:
         """Return ``{employee_id: {field: value}}`` for every saved entry."""
         with self._lock:
             rows = self.conn.execute(
-                "SELECT employee_id, activity_panel, mini_rp, gst, shifts, afdbl "
+                "SELECT employee_id, activity_panel, mini_rp, gst, shifts, fw "
                 "FROM payroll_entries"
             ).fetchall()
         return {
@@ -668,7 +672,7 @@ class Database:
                 "mini_rp": int(r["mini_rp"]),
                 "gst": int(r["gst"]),
                 "shifts": int(r["shifts"]),
-                "afdbl": int(r["afdbl"]),
+                "fw": int(r["fw"]),
             }
             for r in rows
         }
@@ -678,14 +682,14 @@ class Database:
             self.conn.execute(
                 """
                 INSERT INTO payroll_entries
-                    (employee_id, activity_panel, mini_rp, gst, shifts, afdbl, updated_at)
+                    (employee_id, activity_panel, mini_rp, gst, shifts, fw, updated_at)
                 VALUES (?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(employee_id) DO UPDATE SET
                     activity_panel = excluded.activity_panel,
                     mini_rp = excluded.mini_rp,
                     gst = excluded.gst,
                     shifts = excluded.shifts,
-                    afdbl = excluded.afdbl,
+                    fw = excluded.fw,
                     updated_at = excluded.updated_at
                 """,
                 (
@@ -694,7 +698,7 @@ class Database:
                     int(values["mini_rp"]),
                     int(values["gst"]),
                     int(values["shifts"]),
-                    int(values["afdbl"]),
+                    int(values["fw"]),
                     updated_at,
                 ),
             )

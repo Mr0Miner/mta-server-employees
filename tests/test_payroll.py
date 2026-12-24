@@ -31,9 +31,9 @@ from core.payroll import (  # noqa: E402
     top_members,
 )
 from services.payroll_fetch_service import (  # noqa: E402
-    build_activity_url,
     fetch_member_activity,
     parse_activity_text,
+    pick_card_index,
 )
 from services.payroll_service import PayrollService, PayrollValidationError  # noqa: E402
 
@@ -42,9 +42,8 @@ RATES = {
     "shift_amount": 100,
     "mini_rp_amount": 10,
     "gst_amount": 20,
-    "afdbl_amount": 5,
+    "fw_amount": 5,
     "fixed_salaries": {"1": 1000, "2": 2000, "3": 3000, "4": 0, "5": 0, "6": 0, "7": 0, "8": 500},
-    "activity_url": "",
 }
 
 
@@ -88,7 +87,7 @@ def _add(db, name, referral, rank):
     return emp
 
 
-FULL = {"activity_panel": "50", "mini_rp": "3", "gst": "2", "shifts": "4", "afdbl": "1"}
+FULL = {"activity_panel": "50", "mini_rp": "3", "gst": "2", "shifts": "4", "fw": "1"}
 
 
 # ---------------------------------------------------------------------------
@@ -125,19 +124,17 @@ def test_invalid_values_fall_back_to_zero_and_leader_is_dropped():
             "shift_amount": "abc",
             "mini_rp_amount": -5,
             "gst_amount": "1,000",
-            "afdbl_amount": True,
+            "fw_amount": True,
             "fixed_salaries": {"1": "700", "9": 99999, "2": None},
-            "activity_url": "  https://gov.rsmta.ir/x/{referral}  ",
         }
     )
     assert cleaned["shift_amount"] == 0
     assert cleaned["mini_rp_amount"] == 0
     assert cleaned["gst_amount"] == 1000
-    assert cleaned["afdbl_amount"] == 0
+    assert cleaned["fw_amount"] == 0
     assert cleaned["fixed_salaries"]["1"] == 700
     assert cleaned["fixed_salaries"]["2"] == 0
     assert "9" not in cleaned["fixed_salaries"]
-    assert cleaned["activity_url"] == "https://gov.rsmta.ir/x/{referral}"
 
 
 def test_leader_has_no_fixed_salary():
@@ -150,12 +147,12 @@ def test_leader_has_no_fixed_salary():
 # ---------------------------------------------------------------------------
 
 def test_calculation_uses_configured_rates_and_adds_fixed_salary():
-    values = PayrollInput(activity_panel=50, mini_rp=3, gst=2, shifts=4, afdbl=1)
+    values = PayrollInput(activity_panel=50, mini_rp=3, gst=2, shifts=4, fw=1)
     result = calculate(values, normalize_payroll_settings(RATES), fixed=1000)
     assert result.shifts_pay == 4 * 100
     assert result.mini_rp_pay == 3 * 10
     assert result.gst_pay == 2 * 20
-    assert result.afdbl_pay == 1 * 5
+    assert result.fw_pay == 1 * 5
     assert result.calculated == 400 + 30 + 40 + 5
     assert result.fixed == 1000
     assert result.total == result.calculated + 1000
@@ -163,7 +160,7 @@ def test_calculation_uses_configured_rates_and_adds_fixed_salary():
 
 
 def test_zero_rates_give_only_the_fixed_salary():
-    values = PayrollInput(shifts=10, mini_rp=10, gst=10, afdbl=10)
+    values = PayrollInput(shifts=10, mini_rp=10, gst=10, fw=10)
     result = calculate(values, normalize_payroll_settings(None), fixed=0)
     assert result.calculated == 0
     assert result.total == 0
@@ -295,19 +292,19 @@ PERSIAN_PAGE = """
 مینی آرپی : ۷
 جی‌اس‌تی: ۴
 شیفت‌ها: ۱۲
-افدبل: ۳
+FW: ۳
 """
 
 
 def test_parse_persian_labels_and_digits():
     found = parse_activity_text(PERSIAN_PAGE)
-    assert found == {"activity_panel": 1250, "mini_rp": 7, "gst": 4, "shifts": 12, "afdbl": 3}
+    assert found == {"activity_panel": 1250, "mini_rp": 7, "gst": 4, "shifts": 12, "fw": 3}
 
 
 def test_parse_english_labels():
-    text = "Activity: 80\nMini RP 5\nGST: 6\nShifts 9\nAFDBL: 2"
+    text = "Activity: 80\nMini RP 5\nGST: 6\nShifts 9\nFW: 2"
     found = parse_activity_text(text)
-    assert found == {"activity_panel": 80, "mini_rp": 5, "gst": 6, "shifts": 9, "afdbl": 2}
+    assert found == {"activity_panel": 80, "mini_rp": 5, "gst": 6, "shifts": 9, "fw": 2}
 
 
 def test_missing_labels_are_left_out_not_guessed():
@@ -316,24 +313,24 @@ def test_missing_labels_are_left_out_not_guessed():
     assert parse_activity_text("") == {}
 
 
-def test_build_activity_url_only_allows_https_on_the_site():
-    tpl = "https://gov.rsmta.ir/cabinet/member/{referral}"
-    assert build_activity_url(tpl, "12345") == "https://gov.rsmta.ir/cabinet/member/12345"
-    assert build_activity_url(tpl, "a b/c") == "https://gov.rsmta.ir/cabinet/member/a%20b%2Fc"
-    assert build_activity_url("http://gov.rsmta.ir/x/{referral}", "1") == ""
-    assert build_activity_url("https://evil.example.com/x/{referral}", "1") == ""
-    assert build_activity_url("https://gov.rsmta.ir.evil.com/x/{referral}", "1") == ""
-    assert build_activity_url("", "1") == ""
+def test_pick_card_index_matches_whole_rsid_only():
+    cards = ["Ali\nRSID 123456\nRank 3", "Reza\nRSID 12345\nRank 2", "Sara\nRSID 99"]
+    assert pick_card_index(cards, "RSID 12345") == 1
+    assert pick_card_index(cards, "۱۲۳۴۵۶") == 0          # Persian digits accepted
+    assert pick_card_index(cards, "RSID 1234") is None      # no partial match
+    assert pick_card_index(cards, "RSID 555") is None
+    assert pick_card_index(cards, "") is None
 
 
-def test_fetch_without_configured_url_returns_no_url_and_all_fields_missing():
-    result = fetch_member_activity("12345", "")
-    assert result.error == "no_url"
+def test_fw_label_variants_are_read():
+    assert parse_activity_text("FW Count (Tedad Fw): 4") == {"fw": 4}
+    assert parse_activity_text("FW: ۶") == {"fw": 6}
+    assert parse_activity_text("تعداد FW: 2") == {"fw": 2}
+    assert parse_activity_text("Tedad Fw: 9") == {"fw": 9}
+
+
+def test_fetch_without_referral_returns_not_found_and_all_fields_missing():
+    result = fetch_member_activity("")
+    assert result.error == "not_found"
     assert result.values == {}
     assert set(result.missing) == set(COUNT_FIELDS)
-
-
-def test_fetch_rejects_foreign_host_before_opening_browser():
-    result = fetch_member_activity("12345", "https://example.com/{referral}")
-    assert result.error == "host"
-    assert result.values == {}

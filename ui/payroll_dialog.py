@@ -30,27 +30,26 @@ _FIELD_LABEL_KEY = {
     "mini_rp": "payroll.field_mini_rp",
     "gst": "payroll.field_gst",
     "shifts": "payroll.field_shifts",
-    "afdbl": "payroll.field_afdbl",
+    "fw": "payroll.field_fw",
 }
 _FIELD_NAME_KEY = {
     "activity_panel": "payroll.field_name_activity",
     "mini_rp": "payroll.field_name_mini_rp",
     "gst": "payroll.field_name_gst",
     "shifts": "payroll.field_name_shifts",
-    "afdbl": "payroll.field_name_afdbl",
+    "fw": "payroll.field_name_fw",
 }
 _RESULT_ROWS = (
     ("payroll.res_shifts", "shifts_pay"),
     ("payroll.res_mini_rp", "mini_rp_pay"),
     ("payroll.res_gst", "gst_pay"),
-    ("payroll.res_afdbl", "afdbl_pay"),
+    ("payroll.res_fw", "fw_pay"),
     ("payroll.res_calculated", "calculated"),
     ("payroll.res_fixed", "fixed"),
     ("payroll.res_total", "total"),
 )
 _FETCH_ERROR_KEY = {
-    "no_url": "payroll.fetch_err_no_url",
-    "host": "payroll.fetch_err_host",
+    "not_found": "payroll.fetch_err_not_found",
     "login": "payroll.fetch_err_login",
     "browser": "payroll.fetch_err_browser",
     "none": "payroll.fetch_err_none",
@@ -213,12 +212,11 @@ class PayrollMemberDialog(tk.Toplevel):
         self._fetching = True
         self.fetch_btn.configure(state="disabled")
         self._set_status(self.i18n.t("payroll.fetching"), INFO)
-        template = self.service.current_settings().get("activity_url", "")
         referral = self.employee.referral
 
         def worker() -> None:
             try:
-                result = fetch_member_activity(referral, template)
+                result = fetch_member_activity(referral)
             except Exception:
                 result = FetchResult(missing=list(COUNT_FIELDS), error="browser")
             try:
@@ -324,7 +322,7 @@ class PayrollResultDialog(tk.Toplevel):
 
         # --- Table -------------------------------------------------------------
         columns = (
-            "no", "name", "rank", "activity", "mini_rp", "gst", "shifts", "afdbl",
+            "no", "name", "rank", "activity", "mini_rp", "gst", "shifts", "fw",
             "fixed", "calculated", "total",
         )
         headings = {
@@ -335,14 +333,14 @@ class PayrollResultDialog(tk.Toplevel):
             "mini_rp": t("payroll.col_mini_rp"),
             "gst": t("payroll.col_gst"),
             "shifts": t("payroll.col_shifts"),
-            "afdbl": t("payroll.col_afdbl"),
+            "fw": t("payroll.col_fw"),
             "fixed": t("payroll.col_fixed"),
             "calculated": t("payroll.col_calculated"),
             "total": t("payroll.col_total"),
         }
         widths = {
             "no": 40, "name": 190, "rank": 150, "activity": 100, "mini_rp": 90,
-            "gst": 80, "shifts": 80, "afdbl": 80, "fixed": 110, "calculated": 120, "total": 130,
+            "gst": 80, "shifts": 80, "fw": 80, "fixed": 110, "calculated": 120, "total": 130,
         }
         table_frame = ttk.Frame(body)
         table_frame.pack(fill="both", expand=True)
@@ -374,7 +372,7 @@ class PayrollResultDialog(tk.Toplevel):
                     format_amount(res.mini_rp),
                     format_amount(res.gst),
                     format_amount(res.shifts),
-                    format_amount(res.afdbl),
+                    format_amount(res.fw),
                     format_amount(res.fixed),
                     format_amount(res.calculated),
                     format_amount(res.total),
@@ -406,7 +404,7 @@ class PayrollResultDialog(tk.Toplevel):
                 f"{t('payroll.col_mini_rp')}: {format_amount(res.mini_rp)} | "
                 f"{t('payroll.col_gst')}: {format_amount(res.gst)} | "
                 f"{t('payroll.col_shifts')}: {format_amount(res.shifts)} | "
-                f"{t('payroll.col_afdbl')}: {format_amount(res.afdbl)} | "
+                f"{t('payroll.col_fw')}: {format_amount(res.fw)} | "
                 f"{t('payroll.col_fixed')}: {format_amount(res.fixed)} | "
                 f"{t('payroll.col_calculated')}: {format_amount(res.calculated)} | "
                 f"{t('payroll.col_total')}: {format_amount(res.total)}"

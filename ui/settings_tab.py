@@ -578,7 +578,7 @@ class SettingsTab:
             ("shift_amount", "settings.payroll_shift"),
             ("mini_rp_amount", "settings.payroll_mini_rp"),
             ("gst_amount", "settings.payroll_gst"),
-            ("afdbl_amount", "settings.payroll_afdbl"),
+            ("fw_amount", "settings.payroll_fw"),
         )
         for row, (key, label_key) in enumerate(rate_rows):
             ttk.Label(rates, text=self.i18n.t(label_key)).grid(row=row, column=0, sticky="w", pady=3)
@@ -602,12 +602,7 @@ class SettingsTab:
             ttk.Entry(fixed_grid, textvariable=var, width=16).grid(
                 row=row, column=col + 1, sticky="w", padx=(0, 24), pady=3)
 
-        ttk.Separator(body).pack(fill="x", pady=10)
-        ttk.Label(body, text=self.i18n.t("settings.payroll_url")).pack(anchor="w", pady=(0, 4))
-        self._payroll_url_var = ttk.StringVar(value=current["activity_url"])
-        ttk.Entry(body, textvariable=self._payroll_url_var).pack(fill="x", pady=(0, 4))
-        ttk.Label(body, text=self.i18n.t("settings.payroll_url_hint"), wraplength=560,
-                  bootstyle=SECONDARY).pack(anchor="w", pady=(0, 8))
+        ttk.Frame(body).pack(pady=(0, 4))
 
         self.payroll_status = ttk.Label(body, text="", bootstyle=INFO)
         self.payroll_status.pack(anchor="w", pady=(0, 6))
@@ -623,11 +618,11 @@ class SettingsTab:
             "shift_amount": t("settings.payroll_shift"),
             "mini_rp_amount": t("settings.payroll_mini_rp"),
             "gst_amount": t("settings.payroll_gst"),
-            "afdbl_amount": t("settings.payroll_afdbl"),
+            "fw_amount": t("settings.payroll_fw"),
         }
         data: dict = {"fixed_salaries": {}}
         try:
-            for key in ("shift_amount", "mini_rp_amount", "gst_amount", "afdbl_amount"):
+            for key in ("shift_amount", "mini_rp_amount", "gst_amount", "fw_amount"):
                 data[key] = parse_count(self._payroll_vars[key].get())
             for rank in PAYABLE_RANKS:
                 value = self._payroll_vars[f"fixed_{rank}"].get().strip() or "0"
@@ -641,7 +636,6 @@ class SettingsTab:
                 text=t("settings.payroll_err_number", field=bad_label), bootstyle=DANGER)
             return
 
-        data["activity_url"] = self._payroll_url_var.get().strip()
         self.settings.payroll = data
         self.payroll_status.configure(text=t("settings.payroll_saved"), bootstyle=SUCCESS)
         self.parent.after(2500, lambda: self.payroll_status.configure(text=""))

@@ -1,7 +1,7 @@
 """Payroll (حقوق) rules — pure logic with no UI, database or browser access.
 
 All money values are whole numbers in the app's configured currency unit.
-Counts (activity panel, mini RP, GST, shifts, AFDBL) are whole numbers too.
+Counts (activity panel, mini RP, GST, shifts, FW) are whole numbers too.
 """
 
 from __future__ import annotations
@@ -17,17 +17,16 @@ PAYABLE_RANKS = tuple(range(1, LEADER_RANK))
 TOP_N = 3
 
 # Per-unit rate keys stored in settings (``AppSettings.payroll``).
-RATE_KEYS = ("shift_amount", "mini_rp_amount", "gst_amount", "afdbl_amount")
+RATE_KEYS = ("shift_amount", "mini_rp_amount", "gst_amount", "fw_amount")
 # Count fields entered per member (activity panel is informational only).
-COUNT_FIELDS = ("activity_panel", "mini_rp", "gst", "shifts", "afdbl")
+COUNT_FIELDS = ("activity_panel", "mini_rp", "gst", "shifts", "fw")
 
 DEFAULT_PAYROLL_SETTINGS: Dict[str, Any] = {
     "shift_amount": 0,
     "mini_rp_amount": 0,
     "gst_amount": 0,
-    "afdbl_amount": 0,
+    "fw_amount": 0,
     "fixed_salaries": {str(rank): 0 for rank in PAYABLE_RANKS},
-    "activity_url": "",
 }
 
 _DIGIT_MAP = str.maketrans(
@@ -78,8 +77,6 @@ def normalize_payroll_settings(raw: Any) -> Dict[str, Any]:
         for rank in PAYABLE_RANKS
     }
 
-    url = data.get("activity_url")
-    out["activity_url"] = url.strip()[:500] if isinstance(url, str) else ""
     return out
 
 
@@ -98,7 +95,7 @@ class PayrollInput:
     mini_rp: int = 0
     gst: int = 0
     shifts: int = 0
-    afdbl: int = 0
+    fw: int = 0
 
 
 @dataclass(frozen=True)
@@ -109,11 +106,11 @@ class PayrollResult:
     mini_rp: int
     gst: int
     shifts: int
-    afdbl: int
+    fw: int
     shifts_pay: int
     mini_rp_pay: int
     gst_pay: int
-    afdbl_pay: int
+    fw_pay: int
     calculated: int
     fixed: int
     total: int
@@ -134,18 +131,18 @@ def calculate(values: PayrollInput, settings: Dict[str, Any], fixed: int) -> Pay
     shifts_pay = values.shifts * int(settings["shift_amount"])
     mini_rp_pay = values.mini_rp * int(settings["mini_rp_amount"])
     gst_pay = values.gst * int(settings["gst_amount"])
-    afdbl_pay = values.afdbl * int(settings["afdbl_amount"])
-    calculated = shifts_pay + mini_rp_pay + gst_pay + afdbl_pay
+    fw_pay = values.fw * int(settings["fw_amount"])
+    calculated = shifts_pay + mini_rp_pay + gst_pay + fw_pay
     return PayrollResult(
         activity_panel=values.activity_panel,
         mini_rp=values.mini_rp,
         gst=values.gst,
         shifts=values.shifts,
-        afdbl=values.afdbl,
+        fw=values.fw,
         shifts_pay=shifts_pay,
         mini_rp_pay=mini_rp_pay,
         gst_pay=gst_pay,
-        afdbl_pay=afdbl_pay,
+        fw_pay=fw_pay,
         calculated=calculated,
         fixed=int(fixed),
         total=calculated + int(fixed),
