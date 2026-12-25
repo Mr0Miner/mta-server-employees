@@ -11,29 +11,33 @@ from ttkbootstrap.constants import DANGER, INFO, PRIMARY, SECONDARY, SUCCESS, WA
 
 from core.models import Employee
 from core.payroll import (
+    ACTIVITY_KEYS,
+    ACTIVITY_LABELS,
     COUNT_FIELDS,
     PayrollInput,
     PayrollResult,
     PayrollRow,
+    activity_totals,
     fixed_salary_for,
+    format_activity_summary,
     format_amount,
+    make_activity,
+    parse_count,
     top_members,
 )
-from services.payroll_fetch_service import FetchResult, fetch_member_activity
+from services.payroll_fetch_service import ActivityFetch, fetch_activity_panel
 from services.payroll_service import PayrollService, PayrollValidationError
 from ui.dialog import center_on_parent
 from ui.notification import show_notification
 from ui.widgets import label_frame
 
 _FIELD_LABEL_KEY = {
-    "activity_panel": "payroll.field_activity",
     "mini_rp": "payroll.field_mini_rp",
     "gst": "payroll.field_gst",
     "shifts": "payroll.field_shifts",
     "fw": "payroll.field_fw",
 }
 _FIELD_NAME_KEY = {
-    "activity_panel": "payroll.field_name_activity",
     "mini_rp": "payroll.field_name_mini_rp",
     "gst": "payroll.field_name_gst",
     "shifts": "payroll.field_name_shifts",
@@ -50,9 +54,10 @@ _RESULT_ROWS = (
 )
 _FETCH_ERROR_KEY = {
     "not_found": "payroll.fetch_err_not_found",
+    "no_button": "payroll.fetch_err_no_button",
+    "no_table": "payroll.fetch_err_no_table",
     "login": "payroll.fetch_err_login",
     "browser": "payroll.fetch_err_browser",
-    "none": "payroll.fetch_err_none",
     "cancelled": "payroll.fetch_err_cancelled",
 }
 
@@ -65,7 +70,7 @@ PLACE_KEYS = {1: "payroll.place_1", 2: "payroll.place_2", 3: "payroll.place_3"}
 
 
 class PayrollMemberDialog(tk.Toplevel):
-    """Modal window for one member: manual entry or auto-fetch, then calculate & save."""
+    """Window for one member: counts, activity panel (fetch or manual), then calculate & save."""
 
     def __init__(
         self,
@@ -83,14 +88,16 @@ class PayrollMemberDialog(tk.Toplevel):
         self.employee = employee
         self.on_saved = on_saved
         self._fetching = False
+        # Activity state: daily rows currently shown (fetched or previously saved).
+        self._days: List[Dict] = []
 
         t = i18n.t
         self.title(t("payroll.dlg_title", name=employee.name))
-        self.geometry("600x640")
-        self.resizable(False, False)
+        self.geometry("820x860")
+        self.minsize(760, 640)
         self.transient(parent)
         self.grab_set()
-        center_on_parent(self, parent, default=(600, 640))
+        center_on_parent(self, parent, default=(820, 860))
         self.bind("<Escape>", lambda _e: self.destroy())
 
         body = ttk.Frame(self, padding=16)
@@ -104,22 +111,19 @@ class PayrollMemberDialog(tk.Toplevel):
             bootstyle=SECONDARY,
         ).pack(anchor="w", pady=(0, 10))
 
-        # --- Input fields ---------------------------------------------------
+        # --- Payroll counts -----------------------------------------------------
         form_frame, form = label_frame(body, t("payroll.title"), pad=12)
         form_frame.pack(fill="x")
         self._vars: Dict[str, tk.StringVar] = {}
         for row, field in enumerate(COUNT_FIELDS):
-            ttk.Label(form, text=t(_FIELD_LABEL_KEY[field])).grid(
-                row=row, column=0, sticky="w", pady=5
-            )
+            ttk.Label(form, text=t(_FIELD_LABEL_KEY[field])).grid(row=row, column=0, sticky="w", pady=4)
             var = tk.StringVar()
             self._vars[field] = var
             ttk.Entry(form, textvariable=var, width=22).grid(
-                row=row, column=1, sticky="ew", padx=(10, 10), pady=5
+                row=row, column=1, sticky="ew", padx=(10, 10), pady=4
             )
-            ttk.Label(form, text=t("payroll.field_hint"), bootstyle=SECONDARY, font=("Segoe UI", 8)).grid(
-                row=row, column=2, sticky="w", pady=5
-            )
+            ttk.Label(form, text=t("payroll.field_hint"), bootstyle=SECONDARY,
+                      font=("Segoe UI", 8)).grid(row=row, column=2, sticky="w", pady=4)
         form.columnconfigure(1, weight=1)
 
         fixed = fixed_salary_for(service.current_settings(), int(employee.job_role))
@@ -129,67 +133,118 @@ class PayrollMemberDialog(tk.Toplevel):
             bootstyle=INFO,
         ).grid(row=len(COUNT_FIELDS), column=0, columnspan=3, sticky="w", pady=(8, 0))
 
-        # --- Fetch / clear ----------------------------------------------------
-        tools = ttk.Frame(body)
-        tools.pack(fill="x", pady=(10, 4))
+        # --- Activity panel -----------------------------------------------------
+        act_frame, act = label_frame(body, t("payroll.act_title"), pad=12)
+        act_frame.pack(fill="both", expand=True, pady=(10, 0))
+
+        tools = ttk.Frame(act)
+        tools.pack(fill="x", pady=(0, 6))
         self.fetch_btn = ttk.Button(
-            tools, text=t("payroll.btn_autofetch"), bootstyle=INFO, command=self._on_fetch
+            tools, text=t("payroll.act_btn_fetch"), bootstyle=INFO, command=self._on_fetch
         )
         self.fetch_btn.pack(side="left")
-        ttk.Button(
-            tools, text=t("payroll.btn_clear_fields"), bootstyle=SECONDARY, command=self._clear_fields
-        ).pack(side="left", padx=(8, 0))
+        self.act_status = ttk.Label(tools, text="", bootstyle=SECONDARY)
+        self.act_status.pack(side="left", padx=(10, 0))
 
-        self.status = ttk.Label(body, text="", wraplength=540, justify="left")
-        self.status.pack(fill="x", pady=(4, 6))
+        columns = ("date",) + ACTIVITY_KEYS
+        table_wrap = ttk.Frame(act)
+        table_wrap.pack(fill="both", expand=True)
+        self.act_tree = ttk.Treeview(table_wrap, columns=columns, show="headings", height=7)
+        self.act_tree.heading("date", text=t("payroll.act_col_date"))
+        self.act_tree.column("date", width=150, anchor="w", stretch=True)
+        for key in ACTIVITY_KEYS:
+            self.act_tree.heading(key, text=ACTIVITY_LABELS[key])
+            self.act_tree.column(key, width=105, anchor="e")
+        act_scroll = ttk.Scrollbar(table_wrap, orient="vertical", command=self.act_tree.yview)
+        self.act_tree.configure(yscrollcommand=act_scroll.set)
+        self.act_tree.pack(side="left", fill="both", expand=True)
+        act_scroll.pack(side="right", fill="y")
+        self.act_tree.tag_configure("total", font=_BOLD, background="#EEF2F7", foreground="#111111")
 
-        # --- Result (shown after calculate & save) ---------------------------
+        # Manual totals: used when no panel was loaded for this member.
+        manual_frame = ttk.Frame(act)
+        manual_frame.pack(fill="x", pady=(10, 0))
+        ttk.Label(manual_frame, text=t("payroll.act_manual"), font=("Segoe UI", 10, "bold")).grid(
+            row=0, column=0, columnspan=6, sticky="w")
+        ttk.Label(manual_frame, text=t("payroll.act_manual_hint"), bootstyle=SECONDARY,
+                  font=("Segoe UI", 8)).grid(row=1, column=0, columnspan=6, sticky="w", pady=(0, 4))
+        self._manual_vars: Dict[str, tk.StringVar] = {}
+        for index, key in enumerate(ACTIVITY_KEYS):
+            col = (index % 3) * 2
+            row = 2 + index // 3
+            ttk.Label(manual_frame, text=ACTIVITY_LABELS[key]).grid(
+                row=row, column=col, sticky="w", pady=3, padx=(0, 6))
+            var = tk.StringVar()
+            self._manual_vars[key] = var
+            ttk.Entry(manual_frame, textvariable=var, width=12).grid(
+                row=row, column=col + 1, sticky="w", padx=(0, 18), pady=3)
+
+        self.status = ttk.Label(body, text="", wraplength=760, justify="left")
+        self.status.pack(fill="x", pady=(8, 4))
+
+        # --- Result (shown after calculate & save) -----------------------------
         self.result_frame, result_body = label_frame(body, t("payroll.result_title"), pad=12)
         self._result_labels: Dict[str, ttk.Label] = {}
         for row, (label_key, attr) in enumerate(_RESULT_ROWS):
             is_total = attr == "total"
-            ttk.Label(
-                result_body,
-                text=t(label_key),
-                font=_BOLD if is_total else _NORMAL,
-            ).grid(row=row, column=0, sticky="w", pady=2)
-            value_label = ttk.Label(
-                result_body,
-                text="",
-                font=_BOLD if is_total else _NORMAL,
-                bootstyle=SUCCESS if is_total else SECONDARY,
-            )
+            ttk.Label(result_body, text=t(label_key),
+                      font=_BOLD if is_total else _NORMAL).grid(row=row, column=0, sticky="w", pady=2)
+            value_label = ttk.Label(result_body, text="",
+                                    font=_BOLD if is_total else _NORMAL,
+                                    bootstyle=SUCCESS if is_total else SECONDARY)
             value_label.grid(row=row, column=1, sticky="e", padx=(24, 0), pady=2)
             self._result_labels[attr] = value_label
         result_body.columnconfigure(1, weight=1)
 
-        # --- Footer buttons ----------------------------------------------------
+        # --- Footer --------------------------------------------------------------
         footer = ttk.Frame(body)
         footer.pack(side="bottom", fill="x", pady=(12, 0))
-        ttk.Button(footer, text=t("btn.close"), bootstyle=SECONDARY, width=12, command=self.destroy).pack(
-            side="right"
-        )
-        ttk.Button(
-            footer,
-            text=t("payroll.btn_calc_save"),
-            bootstyle=SUCCESS,
-            width=20,
-            command=self._on_save,
-        ).pack(side="right", padx=(0, 8))
+        ttk.Button(footer, text=t("btn.close"), bootstyle=SECONDARY, width=12,
+                   command=self.destroy).pack(side="right")
+        ttk.Button(footer, text=t("payroll.btn_calc_save"), bootstyle=SUCCESS, width=20,
+                   command=self._on_save).pack(side="right", padx=(0, 8))
 
         self._load_existing()
         self.bind("<Return>", lambda _e: self._on_save())
 
-    # ------------------------------------------------------------------ helpers
+    # ------------------------------------------------------------------ state
     def _load_existing(self) -> None:
         existing: Optional[PayrollInput] = self.service.get_entry(int(self.employee.id))
         if existing is None:
+            self._render_activity()
             return
         for field in COUNT_FIELDS:
             self._vars[field].set(str(getattr(existing, field)))
-        # Show the saved result straight away when editing a previous entry.
-        result = self.service.calculate_for(self.employee, existing)
-        self._show_result(result)
+        activity = existing.activity or {}
+        self._days = list(activity.get("days") or [])
+        manual = activity.get("manual") or {}
+        for key in ACTIVITY_KEYS:
+            if key in manual:
+                self._manual_vars[key].set(str(manual[key]))
+        self._render_activity()
+        self._show_result(self.service.calculate_for(self.employee, existing))
+
+    def _render_activity(self) -> None:
+        """Show the daily rows and the totals row."""
+        t = self.i18n.t
+        self.act_tree.delete(*self.act_tree.get_children())
+        for index, record in enumerate(self._days):
+            self.act_tree.insert(
+                "", "end", iid=f"day{index}",
+                values=(record.get("date", ""),) + tuple(
+                    format_amount(record.get(key, 0)) for key in ACTIVITY_KEYS),
+            )
+        if self._days:
+            totals = activity_totals({"days": self._days})
+            self.act_tree.insert(
+                "", "end", iid="totals",
+                values=(t("payroll.act_total"),) + tuple(
+                    format_amount(totals[key]) for key in ACTIVITY_KEYS),
+                tags=("total",),
+            )
+            self.act_status.configure(text=t("payroll.act_loaded", count=len(self._days)))
+        else:
+            self.act_status.configure(text=t("payroll.act_none"))
 
     def _set_status(self, text: str, bootstyle=None) -> None:
         self.status.configure(text=text, bootstyle=bootstyle or SECONDARY)
@@ -198,12 +253,7 @@ class PayrollMemberDialog(tk.Toplevel):
         for _label_key, attr in _RESULT_ROWS:
             self._result_labels[attr].configure(text=format_amount(getattr(result, attr)))
         if not self.result_frame.winfo_manager():
-            self.result_frame.pack(fill="x", pady=(0, 6))
-
-    def _clear_fields(self) -> None:
-        for var in self._vars.values():
-            var.set("")
-        self._set_status("", SECONDARY)
+            self.result_frame.pack(fill="x", pady=(10, 0))
 
     # ------------------------------------------------------------------ fetch
     def _on_fetch(self) -> None:
@@ -211,14 +261,14 @@ class PayrollMemberDialog(tk.Toplevel):
             return
         self._fetching = True
         self.fetch_btn.configure(state="disabled")
-        self._set_status(self.i18n.t("payroll.fetching"), INFO)
+        self.act_status.configure(text=self.i18n.t("payroll.act_fetching"), bootstyle=INFO)
         referral = self.employee.referral
 
         def worker() -> None:
             try:
-                result = fetch_member_activity(referral)
+                result = fetch_activity_panel(referral)
             except Exception:
-                result = FetchResult(missing=list(COUNT_FIELDS), error="browser")
+                result = ActivityFetch(error="browser")
             try:
                 self.after(0, lambda: self._apply_fetch(result))
             except tk.TclError:
@@ -226,37 +276,55 @@ class PayrollMemberDialog(tk.Toplevel):
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def _apply_fetch(self, result: FetchResult) -> None:
-        if not self.winfo_exists():
+    def _apply_fetch(self, result: ActivityFetch) -> None:
+        try:
+            if not self.winfo_exists():
+                return
+        except tk.TclError:
             return
         self._fetching = False
         self.fetch_btn.configure(state="normal")
         t = self.i18n.t
 
-        for field, value in result.values.items():
-            self._vars[field].set(str(value))
-
         if result.error:
             key = _FETCH_ERROR_KEY.get(result.error, "payroll.fetch_err_browser")
-            self._set_status(t(key), WARNING if result.error == "none" else DANGER)
+            self.act_status.configure(text=t(key), bootstyle=DANGER)
+            self._set_status(t("payroll.act_keep_manual"), WARNING)
             return
 
-        messages = [t("payroll.fetch_done", count=len(result.values))]
-        if result.missing:
-            names = "، " if self.i18n.is_rtl else ", "
-            fields = names.join(t(_FIELD_NAME_KEY[f]) for f in result.missing)
-            messages.append(t("payroll.fetch_partial", fields=fields))
-        self._set_status("\n".join(messages), WARNING if result.missing else SUCCESS)
+        self._days = list(result.days)
+        self._render_activity()
+        self.act_status.configure(text=t("payroll.act_loaded", count=len(self._days)), bootstyle=SUCCESS)
+        self._set_status(t("payroll.act_fetch_ok"), SUCCESS)
 
     # ------------------------------------------------------------------ save
+    def _manual_payload(self) -> Optional[Dict[str, int]]:
+        """Manual totals, or None when every manual field is empty."""
+        if all(not self._manual_vars[k].get().strip() for k in ACTIVITY_KEYS):
+            return None
+        out: Dict[str, int] = {}
+        for key in ACTIVITY_KEYS:
+            text = self._manual_vars[key].get().strip() or "0"
+            try:
+                out[key] = parse_count(text)
+            except ValueError:
+                raise PayrollValidationError(key, "invalid")
+        return out
+
     def _on_save(self) -> None:
         t = self.i18n.t
         raw = {field: self._vars[field].get() for field in COUNT_FIELDS}
         try:
-            result = self.service.save_entry(self.employee, raw)
+            manual = self._manual_payload()
+            activity = make_activity(days=self._days, manual=manual)
+            result = self.service.save_entry(self.employee, raw, activity=activity)
         except PayrollValidationError as exc:
+            if exc.field in _FIELD_NAME_KEY:
+                label = t(_FIELD_NAME_KEY[exc.field])
+            else:
+                label = ACTIVITY_LABELS.get(exc.field, exc.field)
             key = "payroll.err_field_empty" if exc.reason == "empty" else "payroll.err_field_invalid"
-            self._set_status(t(key, field=t(_FIELD_NAME_KEY[exc.field])), DANGER)
+            self._set_status(t(key, field=label), DANGER)
             return
         except PermissionError:
             self._set_status(t("payroll.err_leader"), DANGER)
@@ -284,11 +352,11 @@ class PayrollResultDialog(tk.Toplevel):
         t = i18n.t
 
         self.title(t("payroll.final_title"))
-        self.geometry("1180x660")
-        self.minsize(900, 480)
+        self.geometry("1280x680")
+        self.minsize(960, 480)
         self.transient(parent)
         self.grab_set()
-        center_on_parent(self, parent, default=(1180, 660))
+        center_on_parent(self, parent, default=(1280, 680))
         self.bind("<Escape>", lambda _e: self.destroy())
 
         body = ttk.Frame(self, padding=14)
@@ -306,25 +374,19 @@ class PayrollResultDialog(tk.Toplevel):
                 ttk.Label(
                     top_body,
                     text=f"{MEDALS[place]}  {t(PLACE_KEYS[place])}: {row.name} — "
-                    f"{format_amount(row.result.total)}",
+                         f"{format_amount(row.result.total)}",
                     font=("Segoe UI", 12, "bold"),
                 ).pack(anchor="w", pady=2)
         else:
             ttk.Label(top_body, text=t("payroll.final_empty"), bootstyle=SECONDARY).pack(anchor="w")
 
         if pending > 0:
-            ttk.Label(
-                body,
-                text=t("payroll.final_missing", count=pending),
-                bootstyle=WARNING,
-                wraplength=1100,
-            ).pack(anchor="w", pady=(0, 6))
+            ttk.Label(body, text=t("payroll.final_missing", count=pending),
+                      bootstyle=WARNING, wraplength=1200).pack(anchor="w", pady=(0, 6))
 
         # --- Table -------------------------------------------------------------
-        columns = (
-            "no", "name", "rank", "activity", "mini_rp", "gst", "shifts", "fw",
-            "fixed", "calculated", "total",
-        )
+        columns = ("no", "name", "rank", "activity", "mini_rp", "gst", "shifts", "fw",
+                   "fixed", "calculated", "total")
         headings = {
             "no": t("payroll.col_no"),
             "name": t("payroll.col_name"),
@@ -339,7 +401,7 @@ class PayrollResultDialog(tk.Toplevel):
             "total": t("payroll.col_total"),
         }
         widths = {
-            "no": 40, "name": 190, "rank": 150, "activity": 100, "mini_rp": 90,
+            "no": 40, "name": 180, "rank": 140, "activity": 380, "mini_rp": 90,
             "gst": 80, "shifts": 80, "fw": 80, "fixed": 110, "calculated": 120, "total": 130,
         }
         table_frame = ttk.Frame(body)
@@ -347,7 +409,12 @@ class PayrollResultDialog(tk.Toplevel):
         self.tree = ttk.Treeview(table_frame, columns=columns, show="headings", height=14)
         for col in columns:
             self.tree.heading(col, text=headings[col])
-            anchor = "w" if col in ("name", "rank") else "center" if col in ("no",) else "e"
+            if col == "no":
+                anchor = "center"
+            elif col in ("name", "rank", "activity"):
+                anchor = "w"
+            else:
+                anchor = "e"
             self.tree.column(col, width=widths[col], anchor=anchor, stretch=col == "name")
         vsb = ttk.Scrollbar(table_frame, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=vsb.set)
@@ -362,13 +429,12 @@ class PayrollResultDialog(tk.Toplevel):
             place = self._top_ids.get(row.employee_id)
             name = f"{MEDALS[place]} {row.name}" if place else row.name
             self.tree.insert(
-                "",
-                "end",
+                "", "end",
                 values=(
                     index,
                     name,
                     i18n.job_label(row.rank),
-                    format_amount(res.activity_panel),
+                    format_activity_summary(res.activity),
                     format_amount(res.mini_rp),
                     format_amount(res.gst),
                     format_amount(res.shifts),
@@ -383,12 +449,10 @@ class PayrollResultDialog(tk.Toplevel):
         # --- Footer ------------------------------------------------------------
         footer = ttk.Frame(body)
         footer.pack(fill="x", pady=(10, 0))
-        ttk.Button(footer, text=t("btn.close"), bootstyle=SECONDARY, width=12, command=self.destroy).pack(
-            side="right"
-        )
-        ttk.Button(footer, text=t("payroll.btn_copy"), bootstyle=PRIMARY, command=self._copy).pack(
-            side="right", padx=(0, 8)
-        )
+        ttk.Button(footer, text=t("btn.close"), bootstyle=SECONDARY, width=12,
+                   command=self.destroy).pack(side="right")
+        ttk.Button(footer, text=t("payroll.btn_copy"), bootstyle=PRIMARY,
+                   command=self._copy).pack(side="right", padx=(0, 8))
 
     def _copy(self) -> None:
         t = self.i18n.t
@@ -400,7 +464,7 @@ class PayrollResultDialog(tk.Toplevel):
             res = row.result
             lines.append(
                 f"{index}. {row.name} | {self.i18n.job_label(row.rank)} | "
-                f"{t('payroll.col_activity')}: {format_amount(res.activity_panel)} | "
+                f"{t('payroll.col_activity')}: {format_activity_summary(res.activity)} | "
                 f"{t('payroll.col_mini_rp')}: {format_amount(res.mini_rp)} | "
                 f"{t('payroll.col_gst')}: {format_amount(res.gst)} | "
                 f"{t('payroll.col_shifts')}: {format_amount(res.shifts)} | "

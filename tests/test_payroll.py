@@ -1,7 +1,8 @@
-"""Tests for the payroll (حقوق) feature: rules, validation, storage and auto-fetch parsing.
+"""Tests for the payroll (حقوق) feature: rules, activity panel, validation and storage.
 
 Everything runs against a throwaway database in a temp directory. No browser,
-network or GUI is used; ``settings.json`` is redirected to the temp directory too.
+network or GUI is used. The activity-table fixture is synthetic: it copies the
+site's table structure but contains no real member data.
 """
 
 from __future__ import annotations
@@ -9,6 +10,8 @@ from __future__ import annotations
 import os
 import sys
 import tempfile
+from dataclasses import replace
+from html.parser import HTMLParser
 
 import pytest
 
@@ -18,22 +21,29 @@ if PROJECT_ROOT not in sys.path:
 
 from core.models import Employee  # noqa: E402
 from core.payroll import (  # noqa: E402
+    ACTIVITY_KEYS,
     COUNT_FIELDS,
     DEFAULT_PAYROLL_SETTINGS,
     LEADER_RANK,
     PayrollInput,
     PayrollRow,
+    activity_totals,
     calculate,
     fixed_salary_for,
+    format_activity_summary,
     format_amount,
+    make_activity,
     normalize_payroll_settings,
+    parse_activity_rows,
     parse_count,
+    parse_site_number,
     top_members,
 )
 from services.payroll_fetch_service import (  # noqa: E402
-    fetch_member_activity,
-    parse_activity_text,
+    ActivityFetch,
+    fetch_activity_panel,
     pick_card_index,
+    read_panel_rows,
 )
 from services.payroll_service import PayrollService, PayrollValidationError  # noqa: E402
 
@@ -45,6 +55,63 @@ RATES = {
     "fw_amount": 5,
     "fixed_salaries": {"1": 1000, "2": 2000, "3": 3000, "4": 0, "5": 0, "6": 0, "7": 0, "8": 500},
 }
+
+# Synthetic panel in the site's layout: header + one row per day, "-" for zero.
+PANEL_HTML = """
+<div class="card"><table>
+<thead><tr>
+  <th><span>تاریخ (شمسی / Tarikh)</span></th>
+  <th><span>Faction Duty Time</span></th>
+  <th><span>Accept Service</span></th>
+  <th><span>Revive Other Player</span></th>
+  <th><span>Heal Other Player</span></th>
+  <th><span>OP Ambulance</span></th>
+  <th><span>Tasfie Other Player</span></th>
+</tr></thead>
+<tbody>
+  <tr><td>۴ دی ۱۴۰۵ (امروز)</td><td>70</td><td>20</td><td>10</td><td>-</td><td>-</td><td>-</td></tr>
+  <tr><td>۳ دی ۱۴۰۵</td><td>1,200</td><td>5</td><td>4</td><td>2</td><td>-</td><td>1</td></tr>
+  <tr><td>۲ دی ۱۴۰۵</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td></tr>
+</tbody>
+</table></div>
+"""
+
+
+class _TableRows(HTMLParser):
+    """Collects the rows of the first table (test helper; mirrors the browser extraction)."""
+
+    def __init__(self):
+        super().__init__()
+        self.rows = []
+        self._row = None
+        self._cell = None
+        self._in_table = False
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "table":
+            self._in_table = True
+        elif tag == "tr" and self._in_table:
+            self._row = []
+            self.rows.append(self._row)
+        elif tag in ("td", "th") and self._row is not None:
+            self._cell = []
+
+    def handle_endtag(self, tag):
+        if tag in ("td", "th") and self._cell is not None:
+            self._row.append("".join(self._cell).strip())
+            self._cell = None
+        elif tag == "table":
+            self._in_table = False
+
+    def handle_data(self, data):
+        if self._cell is not None:
+            self._cell.append(data)
+
+
+def _panel_rows(html: str):
+    parser = _TableRows()
+    parser.feed(html)
+    return parser.rows
 
 
 # ---------------------------------------------------------------------------
@@ -87,7 +154,7 @@ def _add(db, name, referral, rank):
     return emp
 
 
-FULL = {"activity_panel": "50", "mini_rp": "3", "gst": "2", "shifts": "4", "fw": "1"}
+FULL = {"mini_rp": "3", "gst": "2", "shifts": "4", "fw": "1"}
 
 
 # ---------------------------------------------------------------------------
@@ -106,6 +173,12 @@ def test_parse_count_accepts_plain_persian_and_separated_numbers():
 def test_parse_count_rejects_non_whole_numbers(bad):
     with pytest.raises(ValueError):
         parse_count(bad)
+
+
+def test_site_dash_means_zero():
+    assert parse_site_number("-") == 0
+    assert parse_site_number("") == 0
+    assert parse_site_number("۱,۲۰۰") == 1200
 
 
 # ---------------------------------------------------------------------------
@@ -135,6 +208,7 @@ def test_invalid_values_fall_back_to_zero_and_leader_is_dropped():
     assert cleaned["fixed_salaries"]["1"] == 700
     assert cleaned["fixed_salaries"]["2"] == 0
     assert "9" not in cleaned["fixed_salaries"]
+    assert "activity_url" not in cleaned
 
 
 def test_leader_has_no_fixed_salary():
@@ -143,11 +217,69 @@ def test_leader_has_no_fixed_salary():
 
 
 # ---------------------------------------------------------------------------
+# Activity panel: parsing the daily table
+# ---------------------------------------------------------------------------
+
+def test_parse_panel_table_builds_daily_records_and_dash_is_zero():
+    days = parse_activity_rows(_panel_rows(PANEL_HTML))
+    assert len(days) == 3
+    assert days[0]["date"] == "۴ دی ۱۴۰۵ (امروز)"
+    assert days[0] == {
+        "date": "۴ دی ۱۴۰۵ (امروز)",
+        "duty": 70, "accept": 20, "revive": 10, "heal": 0, "op_ambulance": 0, "tasfie": 0,
+    }
+    assert days[1]["duty"] == 1200 and days[1]["tasfie"] == 1
+
+
+def test_totals_sum_all_days_per_category():
+    days = parse_activity_rows(_panel_rows(PANEL_HTML))
+    totals = activity_totals({"days": days})
+    assert totals == {"duty": 1270, "accept": 25, "revive": 14, "heal": 2, "op_ambulance": 0, "tasfie": 1}
+
+
+def test_positional_fallback_when_headers_are_unknown():
+    rows = [["تاریخ", "a", "b", "c", "d", "e", "f"], ["۱ دی", "5", "6", "7", "8", "9", "10"]]
+    days = parse_activity_rows(rows)
+    assert days[0]["duty"] == 5 and days[0]["tasfie"] == 10
+
+
+def test_unreadable_row_is_skipped_not_guessed():
+    rows = [
+        ["تاریخ", "Faction Duty Time", "Accept Service", "Revive Other Player",
+         "Heal Other Player", "OP Ambulance", "Tasfie Other Player"],
+        ["۱ دی", "10", "x", "1", "1", "1", "1"],
+        ["۲ دی", "10", "2", "1", "1", "1", "1"],
+    ]
+    days = parse_activity_rows(rows)
+    assert [d["date"] for d in days] == ["۲ دی"]
+
+
+def test_no_table_gives_no_days():
+    assert parse_activity_rows([]) == []
+    assert read_panel_rows([]).error == "no_table"
+    assert read_panel_rows(_panel_rows(PANEL_HTML)).error == ""
+
+
+def test_totals_prefer_fetched_days_over_manual():
+    days = parse_activity_rows(_panel_rows(PANEL_HTML))
+    manual = {key: 999 for key in ACTIVITY_KEYS}
+    assert activity_totals(make_activity(days=days, manual=manual))["duty"] == 1270
+    assert activity_totals(make_activity(days=[], manual={**manual, "duty": 42}))["duty"] == 42
+    assert activity_totals(make_activity()) == {key: 0 for key in ACTIVITY_KEYS}
+
+
+def test_activity_summary_text_lists_all_categories():
+    text = format_activity_summary({"duty": 1270, "accept": 25, "revive": 14,
+                                    "heal": 2, "op_ambulance": 0, "tasfie": 1})
+    assert "Duty 1,270" in text and "Tasfie 1" in text and "OP 0" in text
+
+
+# ---------------------------------------------------------------------------
 # Calculation
 # ---------------------------------------------------------------------------
 
 def test_calculation_uses_configured_rates_and_adds_fixed_salary():
-    values = PayrollInput(activity_panel=50, mini_rp=3, gst=2, shifts=4, fw=1)
+    values = PayrollInput(mini_rp=3, gst=2, shifts=4, fw=1)
     result = calculate(values, normalize_payroll_settings(RATES), fixed=1000)
     assert result.shifts_pay == 4 * 100
     assert result.mini_rp_pay == 3 * 10
@@ -156,7 +288,18 @@ def test_calculation_uses_configured_rates_and_adds_fixed_salary():
     assert result.calculated == 400 + 30 + 40 + 5
     assert result.fixed == 1000
     assert result.total == result.calculated + 1000
-    assert result.activity_panel == 50  # informational, never multiplied
+
+
+def test_activity_does_not_change_money():
+    days = parse_activity_rows(_panel_rows(PANEL_HTML))
+    plain = calculate(PayrollInput(shifts=2), normalize_payroll_settings(RATES), fixed=0)
+    with_panel = calculate(
+        PayrollInput(shifts=2, activity=make_activity(days=days)),
+        normalize_payroll_settings(RATES),
+        fixed=0,
+    )
+    assert with_panel.total == plain.total
+    assert with_panel.activity["duty"] == 1270
 
 
 def test_zero_rates_give_only_the_fixed_salary():
@@ -168,9 +311,7 @@ def test_zero_rates_give_only_the_fixed_salary():
 
 def test_top_members_excludes_leader_and_orders_by_total():
     def row(emp_id, name, rank, total):
-        values = PayrollInput()
-        base = calculate(values, normalize_payroll_settings(None), fixed=0)
-        from dataclasses import replace
+        base = calculate(PayrollInput(), normalize_payroll_settings(None), fixed=0)
         return PayrollRow(emp_id, name, rank, replace(base, total=total))
 
     rows = [
@@ -202,7 +343,7 @@ def test_leader_is_not_a_payable_member(db, service):
     assert all(int(e.job_role) != LEADER_RANK for e in service.payable_members())
 
 
-def test_save_entry_validates_every_field(db, service):
+def test_save_entry_validates_every_count(db, service):
     member = _add(db, "Member", "M1", 2)
     raw = dict(FULL)
     raw["gst"] = ""
@@ -223,11 +364,10 @@ def test_leader_cannot_be_saved(db, service):
         service.save_entry(leader, FULL)
 
 
-def test_save_and_final_list_totals_match_rates(db, service):
+def test_save_entry_totals_match_rates(db, service):
     member = _add(db, "Member", "M1", 2)
     result = service.save_entry(member, FULL)
     assert result.total == 4 * 100 + 3 * 10 + 2 * 20 + 1 * 5 + 2000
-
     rows = service.build_rows()
     assert len(rows) == 1 and rows[0].result.total == result.total
 
@@ -241,10 +381,42 @@ def test_changing_rates_recalculates_saved_entries(db, service):
     assert after - before == 4 * 100  # 4 shifts, +100 per shift
 
 
+def test_counts_only_save_keeps_the_activity_panel(db, service):
+    member = _add(db, "Member", "M1", 1)
+    days = parse_activity_rows(_panel_rows(PANEL_HTML))
+    service.save_entry(member, FULL, activity=make_activity(days=days))
+    service.save_entry(member, {**FULL, "shifts": "9"})  # no activity passed
+    stored = service.get_entry(member.id)
+    assert stored.shifts == 9
+    assert len(stored.activity["days"]) == 3
+
+
+def test_activity_round_trips_through_the_database(tmp_path):
+    from core.database import Database
+
+    path = str(tmp_path / "persist.db")
+    first = Database(path)
+    member = _add(first, "Member", "M1", 3)
+    days = parse_activity_rows(_panel_rows(PANEL_HTML))
+    PayrollService(first, _FakeSettings(RATES)).save_entry(
+        member, FULL, activity=make_activity(days=days, manual={"duty": 5, "accept": 0,
+                                                              "revive": 0, "heal": 0,
+                                                              "op_ambulance": 0, "tasfie": 0}))
+    first.close()
+
+    second = Database(path)
+    try:
+        entry = second.get_payroll_entries()[member.id]
+        assert entry["shifts"] == 4 and entry["fw"] == 1
+        assert entry["activity"]["days"][0]["duty"] == 70
+        assert entry["activity"]["manual"]["duty"] == 5
+    finally:
+        second.close()
+
+
 def test_leader_never_appears_in_final_list(db, service):
     leader = _add(db, "Leader", "L1", LEADER_RANK)
-    # Force an entry directly (e.g. left over from an earlier version).
-    db.upsert_payroll_entry(leader.id, {f: 5 for f in COUNT_FIELDS}, "2026-01-01 00:00:00")
+    db.upsert_payroll_entry(leader.id, {f: 5 for f in COUNT_FIELDS}, {}, "2026-01-01 00:00:00")
     assert all(r.employee_id != leader.id for r in service.build_rows())
 
 
@@ -259,23 +431,6 @@ def test_pending_count_and_clear_all(db, service):
     assert service.build_rows() == []
 
 
-def test_entries_survive_reopening_the_database(tmp_path):
-    from core.database import Database
-
-    path = str(tmp_path / "persist.db")
-    first = Database(path)
-    member = _add(first, "Member", "M1", 3)
-    PayrollService(first, _FakeSettings(RATES)).save_entry(member, FULL)
-    first.close()
-
-    second = Database(path)
-    try:
-        entries = second.get_payroll_entries()
-        assert entries[member.id]["shifts"] == 4
-    finally:
-        second.close()
-
-
 def test_deleting_an_employee_removes_their_payroll_entry(db, service):
     member = _add(db, "Member", "M1", 3)
     service.save_entry(member, FULL)
@@ -283,35 +438,37 @@ def test_deleting_an_employee_removes_their_payroll_entry(db, service):
     assert member.id not in db.get_payroll_entries()
 
 
+def test_old_afdbl_column_is_migrated(tmp_path):
+    import sqlite3
+    from core.database import Database
+
+    path = str(tmp_path / "old.db")
+    raw = sqlite3.connect(path)
+    raw.executescript(
+        """
+        CREATE TABLE employees(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT,
+            referral TEXT UNIQUE, job_role INTEGER, join_date TEXT);
+        INSERT INTO employees(name, referral, job_role, join_date) VALUES ('A', '1', 2, '2024-01-01');
+        CREATE TABLE payroll_entries(employee_id INTEGER PRIMARY KEY,
+            activity_panel INTEGER NOT NULL DEFAULT 0, mini_rp INTEGER NOT NULL DEFAULT 0,
+            gst INTEGER NOT NULL DEFAULT 0, shifts INTEGER NOT NULL DEFAULT 0,
+            afdbl INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL);
+        INSERT INTO payroll_entries VALUES (1, 0, 5, 1, 2, 7, 'x');
+        """
+    )
+    raw.commit()
+    raw.close()
+    db = Database(path)
+    try:
+        entry = db.get_payroll_entries()[1]
+        assert entry["fw"] == 7 and entry["shifts"] == 2 and entry["activity"] == {}
+    finally:
+        db.close()
+
+
 # ---------------------------------------------------------------------------
-# Auto-fetch parsing and URL safety (no browser involved)
+# Card matching and fetch guards (no browser involved)
 # ---------------------------------------------------------------------------
-
-PERSIAN_PAGE = """
-پنل اکتیویتی: ۱,۲۵۰
-مینی آرپی : ۷
-جی‌اس‌تی: ۴
-شیفت‌ها: ۱۲
-FW: ۳
-"""
-
-
-def test_parse_persian_labels_and_digits():
-    found = parse_activity_text(PERSIAN_PAGE)
-    assert found == {"activity_panel": 1250, "mini_rp": 7, "gst": 4, "shifts": 12, "fw": 3}
-
-
-def test_parse_english_labels():
-    text = "Activity: 80\nMini RP 5\nGST: 6\nShifts 9\nFW: 2"
-    found = parse_activity_text(text)
-    assert found == {"activity_panel": 80, "mini_rp": 5, "gst": 6, "shifts": 9, "fw": 2}
-
-
-def test_missing_labels_are_left_out_not_guessed():
-    found = parse_activity_text("شیفت‌ها: 3\nنامربوط 99")
-    assert found == {"shifts": 3}
-    assert parse_activity_text("") == {}
-
 
 def test_pick_card_index_matches_whole_rsid_only():
     cards = ["Ali\nRSID 123456\nRank 3", "Reza\nRSID 12345\nRank 2", "Sara\nRSID 99"]
@@ -322,15 +479,13 @@ def test_pick_card_index_matches_whole_rsid_only():
     assert pick_card_index(cards, "") is None
 
 
-def test_fw_label_variants_are_read():
-    assert parse_activity_text("FW Count (Tedad Fw): 4") == {"fw": 4}
-    assert parse_activity_text("FW: ۶") == {"fw": 6}
-    assert parse_activity_text("تعداد FW: 2") == {"fw": 2}
-    assert parse_activity_text("Tedad Fw: 9") == {"fw": 9}
-
-
-def test_fetch_without_referral_returns_not_found_and_all_fields_missing():
-    result = fetch_member_activity("")
+def test_fetch_without_referral_returns_not_found():
+    result = fetch_activity_panel("")
+    assert isinstance(result, ActivityFetch)
     assert result.error == "not_found"
-    assert result.values == {}
-    assert set(result.missing) == set(COUNT_FIELDS)
+    assert result.days == []
+
+
+def test_fetch_result_defaults_are_empty():
+    result = ActivityFetch()
+    assert result.days == [] and result.error == ""

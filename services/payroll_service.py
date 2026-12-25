@@ -52,10 +52,16 @@ class PayrollService:
 
     # --- entries -----------------------------------------------------------
     def get_entries(self) -> Dict[int, PayrollInput]:
-        return {
-            emp_id: PayrollInput(**values)
-            for emp_id, values in self.db.get_payroll_entries().items()
-        }
+        out: Dict[int, PayrollInput] = {}
+        for emp_id, values in self.db.get_payroll_entries().items():
+            out[emp_id] = PayrollInput(
+                mini_rp=values["mini_rp"],
+                gst=values["gst"],
+                shifts=values["shifts"],
+                fw=values["fw"],
+                activity=values["activity"],
+            )
+        return out
 
     def get_entry(self, employee_id: int) -> Optional[PayrollInput]:
         return self.get_entries().get(employee_id)
@@ -74,17 +80,33 @@ class PayrollService:
                 raise PayrollValidationError(field, "invalid") from exc
         return PayrollInput(**parsed)
 
-    def save_entry(self, employee: Employee, raw: Mapping[str, str]) -> PayrollResult:
-        """Validate, persist and return the calculated result for one member."""
+    def save_entry(self, employee: Employee, raw: Mapping[str, str],
+                   activity: Optional[Dict] = None) -> PayrollResult:
+        """Validate, persist and return the calculated result for one member.
+
+        ``activity`` is the full activity payload to store. When ``None`` the
+        member's existing activity panel is kept, so changing only the counts
+        never discards fetched or manual activity data.
+        """
         if int(employee.job_role) == LEADER_RANK:
             raise PermissionError("leader")
         values = self.parse_values(raw)
+        if activity is None:
+            existing = self.get_entry(int(employee.id))
+            activity = existing.activity if existing is not None else {}
         self.db.upsert_payroll_entry(
             int(employee.id),
             {field: getattr(values, field) for field in COUNT_FIELDS},
+            activity,
             datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         )
-        return self.calculate_for(employee, values)
+        return self.calculate_for(
+            employee,
+            PayrollInput(
+                mini_rp=values.mini_rp, gst=values.gst, shifts=values.shifts,
+                fw=values.fw, activity=activity,
+            ),
+        )
 
     def clear_all_entries(self) -> int:
         return self.db.clear_payroll_entries()

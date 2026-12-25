@@ -1,8 +1,9 @@
+import json
 import re
 import sqlite3
 import threading
 from datetime import datetime, timedelta
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from core.constants import DB_NAME
 from core.models import Employee, LogEntry, Shift
@@ -78,15 +79,16 @@ class Database:
         )
         self._migrate_shifts_table(cur)
         # Payroll (حقوق) entered per member; deleted with the employee.
+        # ``activity_json`` holds the activity panel (daily rows and/or manual totals).
         cur.execute(
             """
             CREATE TABLE IF NOT EXISTS payroll_entries(
                 employee_id INTEGER PRIMARY KEY,
-                activity_panel INTEGER NOT NULL DEFAULT 0,
                 mini_rp INTEGER NOT NULL DEFAULT 0,
                 gst INTEGER NOT NULL DEFAULT 0,
                 shifts INTEGER NOT NULL DEFAULT 0,
                 fw INTEGER NOT NULL DEFAULT 0,
+                activity_json TEXT NOT NULL DEFAULT '{}',
                 updated_at TEXT NOT NULL,
                 FOREIGN KEY (employee_id) REFERENCES employees(id) ON DELETE CASCADE
             )
@@ -96,6 +98,8 @@ class Database:
         payroll_cols = {row[1] for row in cur.execute("PRAGMA table_info(payroll_entries)")}
         if "afdbl" in payroll_cols and "fw" not in payroll_cols:
             cur.execute("ALTER TABLE payroll_entries RENAME COLUMN afdbl TO fw")
+        if "activity_json" not in payroll_cols:
+            cur.execute("ALTER TABLE payroll_entries ADD COLUMN activity_json TEXT NOT NULL DEFAULT '{}'")
         self.conn.commit()
 
     def _migrate_logs_table(self, cur: sqlite3.Cursor) -> None:
@@ -659,46 +663,50 @@ class Database:
             pass
 
     # --- Payroll entries ---------------------------------------------------
-    def get_payroll_entries(self) -> Dict[int, Dict[str, int]]:
-        """Return ``{employee_id: {field: value}}`` for every saved entry."""
+    def get_payroll_entries(self) -> Dict[int, Dict[str, Any]]:
+        """Return ``{employee_id: {"mini_rp", "gst", "shifts", "fw", "activity"}}``."""
         with self._lock:
             rows = self.conn.execute(
-                "SELECT employee_id, activity_panel, mini_rp, gst, shifts, fw "
-                "FROM payroll_entries"
+                "SELECT employee_id, mini_rp, gst, shifts, fw, activity_json FROM payroll_entries"
             ).fetchall()
-        return {
-            int(r["employee_id"]): {
-                "activity_panel": int(r["activity_panel"]),
+        out: Dict[int, Dict[str, Any]] = {}
+        for r in rows:
+            try:
+                activity = json.loads(r["activity_json"] or "{}")
+            except (TypeError, ValueError):
+                activity = {}
+            out[int(r["employee_id"])] = {
                 "mini_rp": int(r["mini_rp"]),
                 "gst": int(r["gst"]),
                 "shifts": int(r["shifts"]),
                 "fw": int(r["fw"]),
+                "activity": activity if isinstance(activity, dict) else {},
             }
-            for r in rows
-        }
+        return out
 
-    def upsert_payroll_entry(self, employee_id: int, values: Dict[str, int], updated_at: str) -> None:
+    def upsert_payroll_entry(self, employee_id: int, values: Dict[str, int],
+                             activity: Dict[str, Any], updated_at: str) -> None:
         with self._lock:
             self.conn.execute(
                 """
                 INSERT INTO payroll_entries
-                    (employee_id, activity_panel, mini_rp, gst, shifts, fw, updated_at)
+                    (employee_id, mini_rp, gst, shifts, fw, activity_json, updated_at)
                 VALUES (?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(employee_id) DO UPDATE SET
-                    activity_panel = excluded.activity_panel,
                     mini_rp = excluded.mini_rp,
                     gst = excluded.gst,
                     shifts = excluded.shifts,
                     fw = excluded.fw,
+                    activity_json = excluded.activity_json,
                     updated_at = excluded.updated_at
                 """,
                 (
                     employee_id,
-                    int(values["activity_panel"]),
                     int(values["mini_rp"]),
                     int(values["gst"]),
                     int(values["shifts"]),
                     int(values["fw"]),
+                    json.dumps(activity, ensure_ascii=False),
                     updated_at,
                 ),
             )
