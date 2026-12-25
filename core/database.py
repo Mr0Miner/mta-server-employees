@@ -84,9 +84,12 @@ class Database:
             """
             CREATE TABLE IF NOT EXISTS payroll_entries(
                 employee_id INTEGER PRIMARY KEY,
+                shifts_revive INTEGER NOT NULL DEFAULT 0,
+                shifts_paziresh INTEGER NOT NULL DEFAULT 0,
+                shifts_havaee INTEGER NOT NULL DEFAULT 0,
                 mini_rp INTEGER NOT NULL DEFAULT 0,
+                rp INTEGER NOT NULL DEFAULT 0,
                 gst INTEGER NOT NULL DEFAULT 0,
-                shifts INTEGER NOT NULL DEFAULT 0,
                 fw INTEGER NOT NULL DEFAULT 0,
                 activity_json TEXT NOT NULL DEFAULT '{}',
                 updated_at TEXT NOT NULL,
@@ -94,12 +97,16 @@ class Database:
             )
             """
         )
-        # Development builds created this table with an "afdbl" column; rename it.
+        # Migrations for development builds of this table.
         payroll_cols = {row[1] for row in cur.execute("PRAGMA table_info(payroll_entries)")}
         if "afdbl" in payroll_cols and "fw" not in payroll_cols:
             cur.execute("ALTER TABLE payroll_entries RENAME COLUMN afdbl TO fw")
+            payroll_cols.add("fw")
         if "activity_json" not in payroll_cols:
             cur.execute("ALTER TABLE payroll_entries ADD COLUMN activity_json TEXT NOT NULL DEFAULT '{}'")
+        for column in ("shifts_revive", "shifts_paziresh", "shifts_havaee", "rp"):
+            if column not in payroll_cols:
+                cur.execute(f"ALTER TABLE payroll_entries ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0")
         self.conn.commit()
 
     def _migrate_logs_table(self, cur: sqlite3.Cursor) -> None:
@@ -663,11 +670,16 @@ class Database:
             pass
 
     # --- Payroll entries ---------------------------------------------------
+    PAYROLL_COUNT_COLUMNS = (
+        "shifts_revive", "shifts_paziresh", "shifts_havaee", "mini_rp", "rp", "gst", "fw",
+    )
+
     def get_payroll_entries(self) -> Dict[int, Dict[str, Any]]:
-        """Return ``{employee_id: {"mini_rp", "gst", "shifts", "fw", "activity"}}``."""
+        """Return ``{employee_id: {<count columns>..., "activity": {...}}}``."""
+        columns = ", ".join(self.PAYROLL_COUNT_COLUMNS)
         with self._lock:
             rows = self.conn.execute(
-                "SELECT employee_id, mini_rp, gst, shifts, fw, activity_json FROM payroll_entries"
+                f"SELECT employee_id, {columns}, activity_json FROM payroll_entries"
             ).fetchall()
         out: Dict[int, Dict[str, Any]] = {}
         for r in rows:
@@ -675,37 +687,30 @@ class Database:
                 activity = json.loads(r["activity_json"] or "{}")
             except (TypeError, ValueError):
                 activity = {}
-            out[int(r["employee_id"])] = {
-                "mini_rp": int(r["mini_rp"]),
-                "gst": int(r["gst"]),
-                "shifts": int(r["shifts"]),
-                "fw": int(r["fw"]),
-                "activity": activity if isinstance(activity, dict) else {},
-            }
+            entry: Dict[str, Any] = {name: int(r[name]) for name in self.PAYROLL_COUNT_COLUMNS}
+            entry["activity"] = activity if isinstance(activity, dict) else {}
+            out[int(r["employee_id"])] = entry
         return out
 
-    def upsert_payroll_entry(self, employee_id: int, values: Dict[str, int],
+    def upsert_payroll_entry(self, employee_id: int, counts: Dict[str, int],
                              activity: Dict[str, Any], updated_at: str) -> None:
+        names = self.PAYROLL_COUNT_COLUMNS
+        placeholders = ", ".join("?" for _ in names)
+        updates = ", ".join(f"{n} = excluded.{n}" for n in names)
         with self._lock:
             self.conn.execute(
-                """
+                f"""
                 INSERT INTO payroll_entries
-                    (employee_id, mini_rp, gst, shifts, fw, activity_json, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                    (employee_id, {", ".join(names)}, activity_json, updated_at)
+                VALUES (?, {placeholders}, ?, ?)
                 ON CONFLICT(employee_id) DO UPDATE SET
-                    mini_rp = excluded.mini_rp,
-                    gst = excluded.gst,
-                    shifts = excluded.shifts,
-                    fw = excluded.fw,
+                    {updates},
                     activity_json = excluded.activity_json,
                     updated_at = excluded.updated_at
                 """,
                 (
                     employee_id,
-                    int(values["mini_rp"]),
-                    int(values["gst"]),
-                    int(values["shifts"]),
-                    int(values["fw"]),
+                    *(int(counts[n]) for n in names),
                     json.dumps(activity, ensure_ascii=False),
                     updated_at,
                 ),

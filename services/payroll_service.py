@@ -54,21 +54,16 @@ class PayrollService:
     def get_entries(self) -> Dict[int, PayrollInput]:
         out: Dict[int, PayrollInput] = {}
         for emp_id, values in self.db.get_payroll_entries().items():
-            out[emp_id] = PayrollInput(
-                mini_rp=values["mini_rp"],
-                gst=values["gst"],
-                shifts=values["shifts"],
-                fw=values["fw"],
-                activity=values["activity"],
-            )
+            counts = {f: int(values.get(f, 0)) for f in COUNT_FIELDS}
+            out[emp_id] = PayrollInput(counts=counts, activity=values.get("activity") or {})
         return out
 
     def get_entry(self, employee_id: int) -> Optional[PayrollInput]:
         return self.get_entries().get(employee_id)
 
     @staticmethod
-    def parse_values(raw: Mapping[str, str]) -> PayrollInput:
-        """Validate raw form text. Every field must be a whole number (0 allowed)."""
+    def parse_values(raw: Mapping[str, str]) -> Dict[str, int]:
+        """Validate raw form text. Every count must be a whole number (0 allowed)."""
         parsed: Dict[str, int] = {}
         for field in COUNT_FIELDS:
             text = str(raw.get(field, "") or "").strip()
@@ -78,7 +73,7 @@ class PayrollService:
                 parsed[field] = parse_count(text)
             except ValueError as exc:
                 raise PayrollValidationError(field, "invalid") from exc
-        return PayrollInput(**parsed)
+        return parsed
 
     def save_entry(self, employee: Employee, raw: Mapping[str, str],
                    activity: Optional[Dict] = None) -> PayrollResult:
@@ -90,26 +85,17 @@ class PayrollService:
         """
         if int(employee.job_role) == LEADER_RANK:
             raise PermissionError("leader")
-        values = self.parse_values(raw)
+        counts = self.parse_values(raw)
         if activity is None:
             existing = self.get_entry(int(employee.id))
             activity = existing.activity if existing is not None else {}
         self.db.upsert_payroll_entry(
             int(employee.id),
-            {field: getattr(values, field) for field in COUNT_FIELDS},
+            counts,
             activity,
             datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         )
-        return self.calculate_for(
-            employee,
-            PayrollInput(
-                mini_rp=values.mini_rp, gst=values.gst, shifts=values.shifts,
-                fw=values.fw, activity=activity,
-            ),
-        )
-
-    def clear_all_entries(self) -> int:
-        return self.db.clear_payroll_entries()
+        return self.calculate_for(employee, PayrollInput(counts=counts, activity=activity))
 
     # --- calculation -------------------------------------------------------
     def calculate_for(self, employee: Employee, values: PayrollInput) -> PayrollResult:
@@ -141,3 +127,6 @@ class PayrollService:
 
     def top_three(self, rows: List[PayrollRow]) -> List[PayrollRow]:
         return top_members(rows)
+
+    def clear_all_entries(self) -> int:
+        return self.db.clear_payroll_entries()

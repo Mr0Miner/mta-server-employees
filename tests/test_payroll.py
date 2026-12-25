@@ -49,7 +49,10 @@ from services.payroll_service import PayrollService, PayrollValidationError  # n
 
 
 RATES = {
-    "shift_amount": 100,
+    "shift_revive_amount": 100,
+    "shift_paziresh_amount": 60,
+    "shift_havaee_amount": 150,
+    "rp_amount": 30,
     "mini_rp_amount": 10,
     "gst_amount": 20,
     "fw_amount": 5,
@@ -154,7 +157,8 @@ def _add(db, name, referral, rank):
     return emp
 
 
-FULL = {"mini_rp": "3", "gst": "2", "shifts": "4", "fw": "1"}
+FULL = {"shifts_revive": "4", "shifts_paziresh": "2", "shifts_havaee": "1",
+        "mini_rp": "3", "rp": "6", "gst": "2", "fw": "1"}
 
 
 # ---------------------------------------------------------------------------
@@ -194,14 +198,14 @@ def test_defaults_when_settings_missing():
 def test_invalid_values_fall_back_to_zero_and_leader_is_dropped():
     cleaned = normalize_payroll_settings(
         {
-            "shift_amount": "abc",
+            "shift_revive_amount": "abc",
             "mini_rp_amount": -5,
             "gst_amount": "1,000",
             "fw_amount": True,
             "fixed_salaries": {"1": "700", "9": 99999, "2": None},
         }
     )
-    assert cleaned["shift_amount"] == 0
+    assert cleaned["shift_revive_amount"] == 0
     assert cleaned["mini_rp_amount"] == 0
     assert cleaned["gst_amount"] == 1000
     assert cleaned["fw_amount"] == 0
@@ -209,6 +213,14 @@ def test_invalid_values_fall_back_to_zero_and_leader_is_dropped():
     assert cleaned["fixed_salaries"]["2"] == 0
     assert "9" not in cleaned["fixed_salaries"]
     assert "activity_url" not in cleaned
+
+
+def test_old_single_shift_rate_is_used_for_each_shift_type():
+    cleaned = normalize_payroll_settings({"shift_amount": 80, "rp_amount": 7})
+    assert cleaned["shift_revive_amount"] == 80
+    assert cleaned["shift_paziresh_amount"] == 80
+    assert cleaned["shift_havaee_amount"] == 80
+    assert cleaned["rp_amount"] == 7
 
 
 def test_leader_has_no_fixed_salary():
@@ -279,22 +291,28 @@ def test_activity_summary_text_lists_all_categories():
 # ---------------------------------------------------------------------------
 
 def test_calculation_uses_configured_rates_and_adds_fixed_salary():
-    values = PayrollInput(mini_rp=3, gst=2, shifts=4, fw=1)
+    values = PayrollInput(counts={"shifts_revive": 4, "shifts_paziresh": 2, "shifts_havaee": 1,
+                                  "mini_rp": 3, "rp": 6, "gst": 2, "fw": 1})
     result = calculate(values, normalize_payroll_settings(RATES), fixed=1000)
-    assert result.shifts_pay == 4 * 100
-    assert result.mini_rp_pay == 3 * 10
-    assert result.gst_pay == 2 * 20
-    assert result.fw_pay == 1 * 5
-    assert result.calculated == 400 + 30 + 40 + 5
+    assert result.pays["shifts_revive"] == 4 * 100
+    assert result.pays["shifts_paziresh"] == 2 * 60
+    assert result.pays["shifts_havaee"] == 1 * 150
+    assert result.pays["rp"] == 6 * 30
+    assert result.pays["mini_rp"] == 3 * 10
+    assert result.pays["gst"] == 2 * 20
+    assert result.pays["fw"] == 1 * 5
+    assert result.shifts_total == 7
+    assert result.shifts_pay == 400 + 120 + 150
+    assert result.calculated == (400 + 120 + 150) + 180 + 30 + 40 + 5  # 925
     assert result.fixed == 1000
     assert result.total == result.calculated + 1000
 
 
 def test_activity_does_not_change_money():
     days = parse_activity_rows(_panel_rows(PANEL_HTML))
-    plain = calculate(PayrollInput(shifts=2), normalize_payroll_settings(RATES), fixed=0)
+    plain = calculate(PayrollInput(counts={"shifts_revive": 2}), normalize_payroll_settings(RATES), fixed=0)
     with_panel = calculate(
-        PayrollInput(shifts=2, activity=make_activity(days=days)),
+        PayrollInput(counts={"shifts_revive": 2}, activity=make_activity(days=days)),
         normalize_payroll_settings(RATES),
         fixed=0,
     )
@@ -303,7 +321,8 @@ def test_activity_does_not_change_money():
 
 
 def test_zero_rates_give_only_the_fixed_salary():
-    values = PayrollInput(shifts=10, mini_rp=10, gst=10, fw=10)
+    values = PayrollInput(counts={"shifts_revive": 10, "shifts_havaee": 10, "rp": 10,
+                                  "mini_rp": 10, "gst": 10, "fw": 10})
     result = calculate(values, normalize_payroll_settings(None), fixed=0)
     assert result.calculated == 0
     assert result.total == 0
@@ -367,7 +386,7 @@ def test_leader_cannot_be_saved(db, service):
 def test_save_entry_totals_match_rates(db, service):
     member = _add(db, "Member", "M1", 2)
     result = service.save_entry(member, FULL)
-    assert result.total == 4 * 100 + 3 * 10 + 2 * 20 + 1 * 5 + 2000
+    assert result.total == (4 * 100 + 2 * 60 + 1 * 150) + 6 * 30 + 3 * 10 + 2 * 20 + 1 * 5 + 2000
     rows = service.build_rows()
     assert len(rows) == 1 and rows[0].result.total == result.total
 
@@ -376,18 +395,18 @@ def test_changing_rates_recalculates_saved_entries(db, service):
     member = _add(db, "Member", "M1", 1)
     service.save_entry(member, FULL)
     before = service.build_rows()[0].result.total
-    service.settings.payroll = {**RATES, "shift_amount": 200}
+    service.settings.payroll = {**RATES, "shift_revive_amount": 200}
     after = service.build_rows()[0].result.total
-    assert after - before == 4 * 100  # 4 shifts, +100 per shift
+    assert after - before == 4 * 100  # 4 Revive shifts, +100 each
 
 
 def test_counts_only_save_keeps_the_activity_panel(db, service):
     member = _add(db, "Member", "M1", 1)
     days = parse_activity_rows(_panel_rows(PANEL_HTML))
     service.save_entry(member, FULL, activity=make_activity(days=days))
-    service.save_entry(member, {**FULL, "shifts": "9"})  # no activity passed
+    service.save_entry(member, {**FULL, "shifts_revive": "9"})  # no activity passed
     stored = service.get_entry(member.id)
-    assert stored.shifts == 9
+    assert stored.count("shifts_revive") == 9
     assert len(stored.activity["days"]) == 3
 
 
@@ -407,7 +426,8 @@ def test_activity_round_trips_through_the_database(tmp_path):
     second = Database(path)
     try:
         entry = second.get_payroll_entries()[member.id]
-        assert entry["shifts"] == 4 and entry["fw"] == 1
+        assert entry["shifts_revive"] == 4 and entry["shifts_paziresh"] == 2
+        assert entry["shifts_havaee"] == 1 and entry["rp"] == 6 and entry["fw"] == 1
         assert entry["activity"]["days"][0]["duty"] == 70
         assert entry["activity"]["manual"]["duty"] == 5
     finally:
@@ -461,7 +481,9 @@ def test_old_afdbl_column_is_migrated(tmp_path):
     db = Database(path)
     try:
         entry = db.get_payroll_entries()[1]
-        assert entry["fw"] == 7 and entry["shifts"] == 2 and entry["activity"] == {}
+        # Old dev column "shifts" is not carried over; the new columns start at 0.
+        assert entry["fw"] == 7 and entry["mini_rp"] == 5 and entry["shifts_revive"] == 0
+        assert entry["activity"] == {}
     finally:
         db.close()
 

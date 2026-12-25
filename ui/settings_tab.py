@@ -575,7 +575,10 @@ class SettingsTab:
         rates = ttk.Frame(body)
         rates.pack(fill="x")
         rate_rows = (
-            ("shift_amount", "settings.payroll_shift"),
+            ("shift_revive_amount", "settings.payroll_shift_revive"),
+            ("shift_paziresh_amount", "settings.payroll_shift_paziresh"),
+            ("shift_havaee_amount", "settings.payroll_shift_havaee"),
+            ("rp_amount", "settings.payroll_rp"),
             ("mini_rp_amount", "settings.payroll_mini_rp"),
             ("gst_amount", "settings.payroll_gst"),
             ("fw_amount", "settings.payroll_fw"),
@@ -611,18 +614,21 @@ class SettingsTab:
 
     def _save_payroll(self) -> None:
         """Validate every amount as a whole number, then persist them all at once."""
-        from core.payroll import PAYABLE_RANKS, parse_count
+        from core.payroll import PAYABLE_RANKS, RATE_KEYS, parse_count
 
         t = self.i18n.t
         labels = {
-            "shift_amount": t("settings.payroll_shift"),
+            "shift_revive_amount": t("settings.payroll_shift_revive"),
+            "shift_paziresh_amount": t("settings.payroll_shift_paziresh"),
+            "shift_havaee_amount": t("settings.payroll_shift_havaee"),
+            "rp_amount": t("settings.payroll_rp"),
             "mini_rp_amount": t("settings.payroll_mini_rp"),
             "gst_amount": t("settings.payroll_gst"),
             "fw_amount": t("settings.payroll_fw"),
         }
         data: dict = {"fixed_salaries": {}}
         try:
-            for key in ("shift_amount", "mini_rp_amount", "gst_amount", "fw_amount"):
+            for key in RATE_KEYS:
                 data[key] = parse_count(self._payroll_vars[key].get())
             for rank in PAYABLE_RANKS:
                 value = self._payroll_vars[f"fixed_{rank}"].get().strip() or "0"

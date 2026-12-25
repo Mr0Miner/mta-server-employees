@@ -19,10 +19,21 @@ PAYABLE_RANKS = tuple(range(1, LEADER_RANK))
 # How many members are highlighted at the top of the final list.
 TOP_N = 3
 
-# Per-unit rate keys stored in settings (``AppSettings.payroll``).
-RATE_KEYS = ("shift_amount", "mini_rp_amount", "gst_amount", "fw_amount")
+# Shift types, matching core.constants.SHIFT_TYPES. Each has its own count and rate.
+SHIFT_FIELDS = ("shifts_revive", "shifts_paziresh", "shifts_havaee")
 # Count fields entered per member for payroll.
-COUNT_FIELDS = ("mini_rp", "gst", "shifts", "fw")
+COUNT_FIELDS = SHIFT_FIELDS + ("mini_rp", "rp", "gst", "fw")
+# Per-unit rate key (stored in settings) for each count field.
+RATE_FOR_FIELD = {
+    "shifts_revive": "shift_revive_amount",
+    "shifts_paziresh": "shift_paziresh_amount",
+    "shifts_havaee": "shift_havaee_amount",
+    "mini_rp": "mini_rp_amount",
+    "rp": "rp_amount",
+    "gst": "gst_amount",
+    "fw": "fw_amount",
+}
+RATE_KEYS = tuple(RATE_FOR_FIELD.values())
 
 # Activity panel categories, in the order the site shows them. The keys are
 # internal; the labels are the site's own column names.
@@ -37,10 +48,7 @@ ACTIVITY_LABELS: Dict[str, str] = {
 ACTIVITY_KEYS = tuple(ACTIVITY_LABELS)
 
 DEFAULT_PAYROLL_SETTINGS: Dict[str, Any] = {
-    "shift_amount": 0,
-    "mini_rp_amount": 0,
-    "gst_amount": 0,
-    "fw_amount": 0,
+    **{key: 0 for key in RATE_KEYS},
     "fixed_salaries": {str(rank): 0 for rank in PAYABLE_RANKS},
 }
 
@@ -90,7 +98,11 @@ def normalize_payroll_settings(raw: Any) -> Dict[str, Any]:
     data = raw if isinstance(raw, dict) else {}
     out: Dict[str, Any] = {}
     for key in RATE_KEYS:
-        out[key] = _lenient_int(data.get(key))
+        value = data.get(key)
+        # Earlier builds had one shared shift rate; use it for any shift type not set yet.
+        if value is None and key.startswith("shift_") and "shift_amount" in data:
+            value = data.get("shift_amount")
+        out[key] = _lenient_int(value)
 
     fixed_raw = data.get("fixed_salaries")
     if not isinstance(fixed_raw, dict):
@@ -199,29 +211,31 @@ def make_activity(days: Optional[List[Dict[str, Any]]] = None,
 class PayrollInput:
     """Values entered for one member: payroll counts plus the activity payload."""
 
-    mini_rp: int = 0
-    gst: int = 0
-    shifts: int = 0
-    fw: int = 0
+    counts: Dict[str, int] = field(default_factory=dict)
     activity: Dict[str, Any] = field(default_factory=dict)
+
+    def count(self, name: str) -> int:
+        return int(self.counts.get(name, 0) or 0)
 
 
 @dataclass(frozen=True)
 class PayrollResult:
     """Full calculated payroll for one member (all money in configured units)."""
 
-    mini_rp: int
-    gst: int
-    shifts: int
-    fw: int
-    shifts_pay: int
-    mini_rp_pay: int
-    gst_pay: int
-    fw_pay: int
+    counts: Dict[str, int]
+    pays: Dict[str, int]
     calculated: int
     fixed: int
     total: int
     activity: Dict[str, int] = field(default_factory=dict)
+
+    @property
+    def shifts_total(self) -> int:
+        return sum(self.counts[f] for f in SHIFT_FIELDS)
+
+    @property
+    def shifts_pay(self) -> int:
+        return sum(self.pays[f] for f in SHIFT_FIELDS)
 
 
 @dataclass(frozen=True)
@@ -235,21 +249,13 @@ class PayrollRow:
 
 
 def calculate(values: PayrollInput, settings: Dict[str, Any], fixed: int) -> PayrollResult:
-    """Apply the configured rates to ``values`` and add the fixed salary."""
-    shifts_pay = values.shifts * int(settings["shift_amount"])
-    mini_rp_pay = values.mini_rp * int(settings["mini_rp_amount"])
-    gst_pay = values.gst * int(settings["gst_amount"])
-    fw_pay = values.fw * int(settings["fw_amount"])
-    calculated = shifts_pay + mini_rp_pay + gst_pay + fw_pay
+    """Apply each count's configured rate and add the fixed salary."""
+    counts = {f: values.count(f) for f in COUNT_FIELDS}
+    pays = {f: counts[f] * int(settings[RATE_FOR_FIELD[f]]) for f in COUNT_FIELDS}
+    calculated = sum(pays.values())
     return PayrollResult(
-        mini_rp=values.mini_rp,
-        gst=values.gst,
-        shifts=values.shifts,
-        fw=values.fw,
-        shifts_pay=shifts_pay,
-        mini_rp_pay=mini_rp_pay,
-        gst_pay=gst_pay,
-        fw_pay=fw_pay,
+        counts=counts,
+        pays=pays,
         calculated=calculated,
         fixed=int(fixed),
         total=calculated + int(fixed),
@@ -270,6 +276,14 @@ def top_members(rows: Iterable[PayrollRow], n: int = TOP_N) -> List[PayrollRow]:
 def format_amount(value: int) -> str:
     """Thousands-separated display of a whole-number amount (e.g. 1,250,000)."""
     return f"{int(value):,}"
+
+
+def format_shift_summary(counts: Dict[str, int]) -> str:
+    """Compact shift counts for the final list: R (Revive) · P (Paziresh) · H (Havaee)."""
+    return " · ".join(
+        f"{letter} {format_amount(counts.get(field, 0))}"
+        for letter, field in (("R", "shifts_revive"), ("P", "shifts_paziresh"), ("H", "shifts_havaee"))
+    )
 
 
 def format_activity_summary(totals: Dict[str, int]) -> str:

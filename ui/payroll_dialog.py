@@ -21,6 +21,7 @@ from core.payroll import (
     fixed_salary_for,
     format_activity_summary,
     format_amount,
+    format_shift_summary,
     make_activity,
     parse_count,
     top_members,
@@ -32,26 +33,37 @@ from ui.notification import show_notification
 from ui.widgets import label_frame
 
 _FIELD_LABEL_KEY = {
+    "shifts_revive": "payroll.field_shift_revive",
+    "shifts_paziresh": "payroll.field_shift_paziresh",
+    "shifts_havaee": "payroll.field_shift_havaee",
     "mini_rp": "payroll.field_mini_rp",
+    "rp": "payroll.field_rp",
     "gst": "payroll.field_gst",
-    "shifts": "payroll.field_shifts",
     "fw": "payroll.field_fw",
 }
 _FIELD_NAME_KEY = {
+    "shifts_revive": "payroll.field_name_shift_revive",
+    "shifts_paziresh": "payroll.field_name_shift_paziresh",
+    "shifts_havaee": "payroll.field_name_shift_havaee",
     "mini_rp": "payroll.field_name_mini_rp",
+    "rp": "payroll.field_name_rp",
     "gst": "payroll.field_name_gst",
-    "shifts": "payroll.field_name_shifts",
     "fw": "payroll.field_name_fw",
 }
+# (label key, attribute). Count/pay rows read ``pays``; the last three read totals.
 _RESULT_ROWS = (
-    ("payroll.res_shifts", "shifts_pay"),
-    ("payroll.res_mini_rp", "mini_rp_pay"),
-    ("payroll.res_gst", "gst_pay"),
-    ("payroll.res_fw", "fw_pay"),
+    ("payroll.res_shift_revive", "shifts_revive"),
+    ("payroll.res_shift_paziresh", "shifts_paziresh"),
+    ("payroll.res_shift_havaee", "shifts_havaee"),
+    ("payroll.res_mini_rp", "mini_rp"),
+    ("payroll.res_rp", "rp"),
+    ("payroll.res_gst", "gst"),
+    ("payroll.res_fw", "fw"),
     ("payroll.res_calculated", "calculated"),
     ("payroll.res_fixed", "fixed"),
     ("payroll.res_total", "total"),
 )
+_RESULT_TOTALS = ("calculated", "fixed", "total")
 _FETCH_ERROR_KEY = {
     "not_found": "payroll.fetch_err_not_found",
     "no_button": "payroll.fetch_err_no_button",
@@ -116,14 +128,14 @@ class PayrollMemberDialog(tk.Toplevel):
         form_frame.pack(fill="x")
         self._vars: Dict[str, tk.StringVar] = {}
         for row, field in enumerate(COUNT_FIELDS):
-            ttk.Label(form, text=t(_FIELD_LABEL_KEY[field])).grid(row=row, column=0, sticky="w", pady=4)
+            ttk.Label(form, text=t(_FIELD_LABEL_KEY[field])).grid(row=row, column=0, sticky="w", pady=3)
             var = tk.StringVar()
             self._vars[field] = var
             ttk.Entry(form, textvariable=var, width=22).grid(
-                row=row, column=1, sticky="ew", padx=(10, 10), pady=4
+                row=row, column=1, sticky="ew", padx=(10, 10), pady=3
             )
             ttk.Label(form, text=t("payroll.field_hint"), bootstyle=SECONDARY,
-                      font=("Segoe UI", 8)).grid(row=row, column=2, sticky="w", pady=4)
+                      font=("Segoe UI", 8)).grid(row=row, column=2, sticky="w", pady=3)
         form.columnconfigure(1, weight=1)
 
         fixed = fixed_salary_for(service.current_settings(), int(employee.job_role))
@@ -214,7 +226,7 @@ class PayrollMemberDialog(tk.Toplevel):
             self._render_activity()
             return
         for field in COUNT_FIELDS:
-            self._vars[field].set(str(getattr(existing, field)))
+            self._vars[field].set(str(existing.count(field)))
         activity = existing.activity or {}
         self._days = list(activity.get("days") or [])
         manual = activity.get("manual") or {}
@@ -251,7 +263,8 @@ class PayrollMemberDialog(tk.Toplevel):
 
     def _show_result(self, result: PayrollResult) -> None:
         for _label_key, attr in _RESULT_ROWS:
-            self._result_labels[attr].configure(text=format_amount(getattr(result, attr)))
+            value = getattr(result, attr) if attr in _RESULT_TOTALS else result.pays[attr]
+            self._result_labels[attr].configure(text=format_amount(value))
         if not self.result_frame.winfo_manager():
             self.result_frame.pack(fill="x", pady=(10, 0))
 
@@ -385,24 +398,25 @@ class PayrollResultDialog(tk.Toplevel):
                       bootstyle=WARNING, wraplength=1200).pack(anchor="w", pady=(0, 6))
 
         # --- Table -------------------------------------------------------------
-        columns = ("no", "name", "rank", "activity", "mini_rp", "gst", "shifts", "fw",
+        columns = ("no", "name", "rank", "activity", "shifts", "rp", "mini_rp", "gst", "fw",
                    "fixed", "calculated", "total")
         headings = {
             "no": t("payroll.col_no"),
             "name": t("payroll.col_name"),
             "rank": t("payroll.col_rank"),
             "activity": t("payroll.col_activity"),
+            "shifts": t("payroll.col_shifts"),
+            "rp": t("payroll.col_rp"),
             "mini_rp": t("payroll.col_mini_rp"),
             "gst": t("payroll.col_gst"),
-            "shifts": t("payroll.col_shifts"),
             "fw": t("payroll.col_fw"),
             "fixed": t("payroll.col_fixed"),
             "calculated": t("payroll.col_calculated"),
             "total": t("payroll.col_total"),
         }
         widths = {
-            "no": 40, "name": 180, "rank": 140, "activity": 380, "mini_rp": 90,
-            "gst": 80, "shifts": 80, "fw": 80, "fixed": 110, "calculated": 120, "total": 130,
+            "no": 40, "name": 170, "rank": 130, "activity": 360, "shifts": 190, "rp": 80,
+            "mini_rp": 90, "gst": 80, "fw": 80, "fixed": 110, "calculated": 120, "total": 130,
         }
         table_frame = ttk.Frame(body)
         table_frame.pack(fill="both", expand=True)
@@ -435,10 +449,11 @@ class PayrollResultDialog(tk.Toplevel):
                     name,
                     i18n.job_label(row.rank),
                     format_activity_summary(res.activity),
-                    format_amount(res.mini_rp),
-                    format_amount(res.gst),
-                    format_amount(res.shifts),
-                    format_amount(res.fw),
+                    format_shift_summary(res.counts),
+                    format_amount(res.counts["rp"]),
+                    format_amount(res.counts["mini_rp"]),
+                    format_amount(res.counts["gst"]),
+                    format_amount(res.counts["fw"]),
                     format_amount(res.fixed),
                     format_amount(res.calculated),
                     format_amount(res.total),
@@ -465,10 +480,11 @@ class PayrollResultDialog(tk.Toplevel):
             lines.append(
                 f"{index}. {row.name} | {self.i18n.job_label(row.rank)} | "
                 f"{t('payroll.col_activity')}: {format_activity_summary(res.activity)} | "
-                f"{t('payroll.col_mini_rp')}: {format_amount(res.mini_rp)} | "
-                f"{t('payroll.col_gst')}: {format_amount(res.gst)} | "
-                f"{t('payroll.col_shifts')}: {format_amount(res.shifts)} | "
-                f"{t('payroll.col_fw')}: {format_amount(res.fw)} | "
+                f"{t('payroll.col_shifts')}: {format_shift_summary(res.counts)} | "
+                f"{t('payroll.col_rp')}: {format_amount(res.counts['rp'])} | "
+                f"{t('payroll.col_mini_rp')}: {format_amount(res.counts['mini_rp'])} | "
+                f"{t('payroll.col_gst')}: {format_amount(res.counts['gst'])} | "
+                f"{t('payroll.col_fw')}: {format_amount(res.counts['fw'])} | "
                 f"{t('payroll.col_fixed')}: {format_amount(res.fixed)} | "
                 f"{t('payroll.col_calculated')}: {format_amount(res.calculated)} | "
                 f"{t('payroll.col_total')}: {format_amount(res.total)}"
