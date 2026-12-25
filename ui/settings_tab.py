@@ -10,7 +10,7 @@ from core.theme_manager import ThemeManager
 from ui.notification import show_notification
 from ui.notification import get_manager as _get_notification_manager
 from ui.notification import refresh_notification_backend
-from ui.widgets import label_frame
+from ui.widgets import label_frame, scrollable_area
 
 from updates import update_config
 
@@ -49,31 +49,9 @@ class SettingsTab:
         for widget in self.parent.winfo_children():
             widget.destroy()
 
-        # Make the settings page scrollable
-        canvas = tk.Canvas(self.parent)
-        scrollbar = ttk.Scrollbar(
-            self.parent, orient="vertical", command=canvas.yview
-        )
-        scrollable_frame = ttk.Frame(canvas)
-
-        scrollable_frame.bind(
-            "<Configure>",
-            lambda e: canvas.configure(scrollregion=canvas.bbox("all")),
-        )
-
-        self._canvas_window = canvas.create_window(
-            (0, 0), window=scrollable_frame, anchor="nw"
-        )
-        canvas.configure(yscrollcommand=scrollbar.set)
-
-        # Make the inner frame resize horizontally with the canvas
-        canvas.bind(
-            "<Configure>",
-            lambda e: canvas.itemconfig(self._canvas_window, width=e.width),
-        )
-
-        canvas.pack(side="left", fill="both", expand=True)
-        scrollbar.pack(side="right", fill="y")
+        # Scrollable settings page (scrollbar + mouse wheel; see ui/widgets.scrollable_area).
+        outer, scrollable_frame = scrollable_area(self.parent)
+        outer.pack(fill="both", expand=True)
 
         self.title_label = ttk.Label(
             scrollable_frame, text=self.i18n.t("label.settings"), font=("Segoe UI", 16, "bold")

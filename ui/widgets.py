@@ -1,4 +1,5 @@
 import tkinter as tk
+import weakref
 from typing import Callable, Optional
 
 import ttkbootstrap as ttk
@@ -19,12 +20,49 @@ def label_frame(parent, text: str, pad: int = 10):
     return frame, body
 
 
+_SCROLL_AREAS: "weakref.WeakSet[tk.Canvas]" = weakref.WeakSet()
+_WHEEL_BOUND = False
+
+
+def _scroll_area_for(widget) -> Optional[tk.Canvas]:
+    """The innermost scrollable area that contains ``widget`` (or None)."""
+    current = widget
+    while current is not None:
+        if current in _SCROLL_AREAS:
+            return current
+        current = getattr(current, "master", None)
+    return None
+
+
+def _on_mouse_wheel(event) -> None:
+    """Scroll the scrollable area under the pointer (one handler for every area)."""
+    try:
+        target = event.widget.winfo_containing(event.x_root, event.y_root)
+    except (tk.TclError, AttributeError):
+        return
+    if target is None or target.winfo_class() in ("Treeview", "Text", "Listbox"):
+        return  # these scroll themselves
+    canvas = _scroll_area_for(target)
+    if canvas is None:
+        return
+    if getattr(event, "num", None) == 4:
+        step = -1
+    elif getattr(event, "num", None) == 5:
+        step = 1
+    elif event.delta:
+        step = -1 if event.delta > 0 else 1
+    else:
+        return
+    canvas.yview_scroll(step, "units")
+
+
 def scrollable_area(parent) -> tuple:
     """A vertically scrollable area. Returns ``(outer, inner)``.
 
     Pack ``outer`` where the content goes and place the content inside ``inner``.
-    The mouse wheel scrolls it while the pointer is over the area.
+    The mouse wheel scrolls the area the pointer is over.
     """
+    global _WHEEL_BOUND
     outer = ttk.Frame(parent)
     canvas = tk.Canvas(outer, highlightthickness=0, borderwidth=0)
     scrollbar = ttk.Scrollbar(outer, orient="vertical", command=canvas.yview)
@@ -33,15 +71,17 @@ def scrollable_area(parent) -> tuple:
     inner.bind("<Configure>", lambda _e: canvas.configure(scrollregion=canvas.bbox("all")))
     canvas.bind("<Configure>", lambda e: canvas.itemconfig(window, width=e.width))
     canvas.configure(yscrollcommand=scrollbar.set)
-    canvas.pack(side="left", fill="both", expand=True)
+    # The scrollbar must be packed first: a canvas packed first with expand=True
+    # would take all the width and leave the scrollbar with no room.
     scrollbar.pack(side="right", fill="y")
+    canvas.pack(side="left", fill="both", expand=True)
 
-    def _wheel(event) -> None:
-        if event.delta:
-            canvas.yview_scroll(-1 if event.delta > 0 else 1, "units")
-
-    canvas.bind("<Enter>", lambda _e: canvas.bind_all("<MouseWheel>", _wheel))
-    canvas.bind("<Leave>", lambda _e: canvas.unbind_all("<MouseWheel>"))
+    _SCROLL_AREAS.add(canvas)
+    if not _WHEEL_BOUND:
+        canvas.bind_all("<MouseWheel>", _on_mouse_wheel, add="+")
+        canvas.bind_all("<Button-4>", _on_mouse_wheel, add="+")
+        canvas.bind_all("<Button-5>", _on_mouse_wheel, add="+")
+        _WHEEL_BOUND = True
     return outer, inner
 
 
