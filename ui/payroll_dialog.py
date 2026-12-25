@@ -41,9 +41,12 @@ _FIELD_LABEL_KEY = {
     "shifts_revive": "payroll.short_revive",
     "shifts_paziresh": "payroll.short_paziresh",
     "shifts_havaee": "payroll.short_havaee",
+    "shifts_lv": "payroll.short_lv",
+    "rp_15": "payroll.field_rp15",
     "rp_30": "payroll.field_rp30",
     "rp_60": "payroll.field_rp60",
-    "mini_rp": "payroll.field_mini_rp",
+    "mini_rp_15": "payroll.field_mini_rp15",
+    "mini_rp_30": "payroll.field_mini_rp30",
     "gst": "payroll.field_gst",
     "fw": "payroll.field_fw",
 }
@@ -51,28 +54,35 @@ _FIELD_NAME_KEY = {
     "shifts_revive": "payroll.field_name_shift_revive",
     "shifts_paziresh": "payroll.field_name_shift_paziresh",
     "shifts_havaee": "payroll.field_name_shift_havaee",
+    "shifts_lv": "payroll.field_name_shift_lv",
+    "rp_15": "payroll.field_name_rp15",
     "rp_30": "payroll.field_name_rp30",
     "rp_60": "payroll.field_name_rp60",
-    "mini_rp": "payroll.field_name_mini_rp",
+    "mini_rp_15": "payroll.field_name_mini_rp15",
+    "mini_rp_30": "payroll.field_name_mini_rp30",
     "gst": "payroll.field_name_gst",
     "fw": "payroll.field_name_fw",
 }
 # Entry layout of the counts form: rows of (field, field, field) label/entry pairs.
 _FORM_ROWS = (
-    ("shifts_revive", "shifts_paziresh", "shifts_havaee"),
-    ("rp_30", "rp_60", None),
-    ("mini_rp", "gst", "fw"),
+    ("shifts_revive", "shifts_paziresh", "shifts_havaee", "shifts_lv"),
+    ("rp_15", "rp_30", "rp_60", None),
+    ("mini_rp_15", "mini_rp_30", "gst", "fw"),
 )
 # (label key, attribute). Pay rows read ``pays``; the last three read totals.
 _RESULT_ROWS = (
     ("payroll.res_shift_revive", "shifts_revive"),
     ("payroll.res_shift_paziresh", "shifts_paziresh"),
     ("payroll.res_shift_havaee", "shifts_havaee"),
+    ("payroll.res_shift_lv", "shifts_lv"),
+    ("payroll.res_rp15", "rp_15"),
     ("payroll.res_rp30", "rp_30"),
     ("payroll.res_rp60", "rp_60"),
-    ("payroll.res_mini_rp", "mini_rp"),
+    ("payroll.res_mini_rp15", "mini_rp_15"),
+    ("payroll.res_mini_rp30", "mini_rp_30"),
     ("payroll.res_gst", "gst"),
     ("payroll.res_fw", "fw"),
+    ("payroll.res_activity", "activity"),
     ("payroll.res_calculated", "calculated"),
     ("payroll.res_fixed", "fixed"),
     ("payroll.res_total", "total"),
@@ -261,7 +271,7 @@ class PayrollMemberDialog(tk.Toplevel):
         # --- Payroll counts -----------------------------------------------------
         form_frame, form = label_frame(body, t("payroll.title"), pad=12)
         form_frame.pack(fill="x")
-        self._vars: Dict[str, tk.StringVar] = {}
+        self._vars: Dict[str, tk.StringVar] = {}  # one entry per count field
         for row, fields in enumerate(_FORM_ROWS):
             for pair, field in enumerate(fields):
                 if field is None:
@@ -276,14 +286,14 @@ class PayrollMemberDialog(tk.Toplevel):
                                   validatecommand=(validate, "%P"), justify="right")
                 entry.grid(row=row, column=col + 1, sticky="w", pady=3)
                 _select_all_on_focus(entry)
-        form.columnconfigure(6, weight=1)
+        form.columnconfigure(7, weight=1)
 
         fixed = fixed_salary_for(service.current_settings(), int(employee.job_role))
         ttk.Label(
             form,
             text=t("payroll.fixed_salary", amount=format_amount(fixed)),
             bootstyle=INFO,
-        ).grid(row=len(_FORM_ROWS), column=0, columnspan=7, sticky="w", pady=(8, 0))
+        ).grid(row=len(_FORM_ROWS), column=0, columnspan=8, sticky="w", pady=(8, 0))
 
         # --- Activity panel -----------------------------------------------------
         act_frame, act = label_frame(body, t("payroll.act_title"), pad=12)
@@ -656,17 +666,19 @@ class PayrollResultDialog(tk.Toplevel):
                       bootstyle=WARNING, wraplength=1200).pack(anchor="w", pady=(0, 6))
 
         # --- Table -------------------------------------------------------------
-        columns = ("no", "name", "rank", "activity", "shifts", "rp_30", "rp_60", "mini_rp",
-                   "gst", "fw", "fixed", "calculated", "total")
+        columns = ("no", "name", "rank", "activity", "shifts", "rp_15", "rp_30", "rp_60",
+                   "mini_rp_15", "mini_rp_30", "gst", "fw", "fixed", "calculated", "total")
         headings = {
             "no": t("payroll.col_no"),
             "name": t("payroll.col_name"),
             "rank": t("payroll.col_rank"),
             "activity": t("payroll.col_activity"),
             "shifts": t("payroll.col_shifts"),
+            "rp_15": t("payroll.col_rp15"),
             "rp_30": t("payroll.col_rp30"),
             "rp_60": t("payroll.col_rp60"),
-            "mini_rp": t("payroll.col_mini_rp"),
+            "mini_rp_15": t("payroll.col_mini_rp15"),
+            "mini_rp_30": t("payroll.col_mini_rp30"),
             "gst": t("payroll.col_gst"),
             "fw": t("payroll.col_fw"),
             "fixed": t("payroll.col_fixed"),
@@ -674,9 +686,9 @@ class PayrollResultDialog(tk.Toplevel):
             "total": t("payroll.col_total"),
         }
         widths = {
-            "no": 40, "name": 150, "rank": 110, "activity": 330, "shifts": 170, "rp_30": 80,
-            "rp_60": 80, "mini_rp": 90, "gst": 80, "fw": 70, "fixed": 100, "calculated": 120,
-            "total": 120,
+            "no": 40, "name": 150, "rank": 110, "activity": 330, "shifts": 200, "rp_15": 75,
+            "rp_30": 75, "rp_60": 75, "mini_rp_15": 80, "mini_rp_30": 80, "gst": 75, "fw": 60,
+            "fixed": 100, "calculated": 120, "total": 120,
         }
         table_frame = ttk.Frame(body)
         table_frame.pack(fill="both", expand=True)
@@ -714,9 +726,11 @@ class PayrollResultDialog(tk.Toplevel):
                     i18n.job_label(row.rank),
                     format_activity_summary(res.activity),
                     format_shift_summary(res.counts),
+                    format_amount(res.counts["rp_15"]),
                     format_amount(res.counts["rp_30"]),
                     format_amount(res.counts["rp_60"]),
-                    format_amount(res.counts["mini_rp"]),
+                    format_amount(res.counts["mini_rp_15"]),
+                    format_amount(res.counts["mini_rp_30"]),
                     format_amount(res.counts["gst"]),
                     format_amount(res.counts[FW_FIELD]),
                     format_amount(res.fixed),
@@ -746,9 +760,11 @@ class PayrollResultDialog(tk.Toplevel):
                 f"{index}. {row.name} | {self.i18n.job_label(row.rank)} | "
                 f"{t('payroll.col_activity')}: {format_activity_summary(res.activity)} | "
                 f"{t('payroll.col_shifts')}: {format_shift_summary(res.counts)} | "
+                f"{t('payroll.col_rp15')}: {format_amount(res.counts['rp_15'])} | "
                 f"{t('payroll.col_rp30')}: {format_amount(res.counts['rp_30'])} | "
                 f"{t('payroll.col_rp60')}: {format_amount(res.counts['rp_60'])} | "
-                f"{t('payroll.col_mini_rp')}: {format_amount(res.counts['mini_rp'])} | "
+                f"{t('payroll.col_mini_rp15')}: {format_amount(res.counts['mini_rp_15'])} | "
+                f"{t('payroll.col_mini_rp30')}: {format_amount(res.counts['mini_rp_30'])} | "
                 f"{t('payroll.col_gst')}: {format_amount(res.counts['gst'])} | "
                 f"{t('payroll.col_fw')}: {format_amount(res.counts[FW_FIELD])} | "
                 f"{t('payroll.col_fixed')}: {format_amount(res.fixed)} | "

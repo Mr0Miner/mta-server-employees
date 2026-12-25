@@ -579,9 +579,12 @@ class SettingsTab:
             ("shift_revive_amount", "settings.payroll_shift_revive"),
             ("shift_paziresh_amount", "settings.payroll_shift_paziresh"),
             ("shift_havaee_amount", "settings.payroll_shift_havaee"),
+            ("shift_lv_amount", "settings.payroll_shift_lv"),
+            ("rp_15_amount", "settings.payroll_rp15"),
             ("rp_30_amount", "settings.payroll_rp30"),
             ("rp_60_amount", "settings.payroll_rp60"),
-            ("mini_rp_amount", "settings.payroll_mini_rp"),
+            ("mini_rp_15_amount", "settings.payroll_mini_rp15"),
+            ("mini_rp_30_amount", "settings.payroll_mini_rp30"),
             ("gst_amount", "settings.payroll_gst"),
             ("fw_percent", "settings.payroll_fw_percent"),
         )
@@ -605,6 +608,27 @@ class SettingsTab:
         self._period_combo.grid(row=period_row, column=1, sticky="w", padx=(10, 0), pady=3)
         ttk.Label(body, text=self.i18n.t("settings.payroll_period_hint"), wraplength=560,
                   bootstyle=SECONDARY).pack(anchor="w", pady=(2, 0))
+
+        # Price of each activity-panel column (per point).
+        from core.payroll import ACTIVITY_KEYS, ACTIVITY_LABELS, ACTIVITY_PRICES_KEY
+
+        ttk.Separator(body).pack(fill="x", pady=10)
+        ttk.Label(body, text=self.i18n.t("settings.payroll_activity"),
+                  font=("Segoe UI", 10, "bold")).pack(anchor="w")
+        ttk.Label(body, text=self.i18n.t("settings.payroll_activity_hint"), wraplength=560,
+                  bootstyle=SECONDARY).pack(anchor="w", pady=(0, 6))
+        activity_grid = ttk.Frame(body)
+        activity_grid.pack(fill="x")
+        prices = current.get(ACTIVITY_PRICES_KEY, {})
+        for index, key in enumerate(ACTIVITY_KEYS):
+            col = (index % 2) * 2
+            row = index // 2
+            ttk.Label(activity_grid, text=ACTIVITY_LABELS[key]).grid(
+                row=row, column=col, sticky="w", pady=3, padx=(0, 6))
+            var = ttk.StringVar(value=str(prices.get(key, 0)))
+            self._payroll_vars[f"activity_{key}"] = var
+            ttk.Entry(activity_grid, textvariable=var, width=16).grid(
+                row=row, column=col + 1, sticky="w", padx=(0, 24), pady=3)
 
         ttk.Separator(body).pack(fill="x", pady=10)
         ttk.Label(body, text=self.i18n.t("settings.payroll_fixed"), font=("Segoe UI", 10, "bold")).pack(anchor="w")
@@ -631,16 +655,27 @@ class SettingsTab:
 
     def _save_payroll(self) -> None:
         """Validate every amount as a whole number, then persist them all at once."""
-        from core.payroll import FW_PERCENT_KEY, PAYABLE_RANKS, PERIOD_END_KEY, RATE_KEYS, parse_count
+        from core.payroll import (
+            ACTIVITY_KEYS,
+            ACTIVITY_PRICES_KEY,
+            FW_PERCENT_KEY,
+            PAYABLE_RANKS,
+            PERIOD_END_KEY,
+            RATE_KEYS,
+            parse_count,
+        )
 
         t = self.i18n.t
         labels = {
             "shift_revive_amount": t("settings.payroll_shift_revive"),
             "shift_paziresh_amount": t("settings.payroll_shift_paziresh"),
             "shift_havaee_amount": t("settings.payroll_shift_havaee"),
+            "shift_lv_amount": t("settings.payroll_shift_lv"),
+            "rp_15_amount": t("settings.payroll_rp15"),
             "rp_30_amount": t("settings.payroll_rp30"),
             "rp_60_amount": t("settings.payroll_rp60"),
-            "mini_rp_amount": t("settings.payroll_mini_rp"),
+            "mini_rp_15_amount": t("settings.payroll_mini_rp15"),
+            "mini_rp_30_amount": t("settings.payroll_mini_rp30"),
             "gst_amount": t("settings.payroll_gst"),
             FW_PERCENT_KEY: t("settings.payroll_fw_percent"),
         }
@@ -649,13 +684,19 @@ class SettingsTab:
             for key in RATE_KEYS:
                 data[key] = parse_count(self._payroll_vars[key].get())
             data[FW_PERCENT_KEY] = parse_count(self._payroll_vars[FW_PERCENT_KEY].get())
+            data[ACTIVITY_PRICES_KEY] = {}
+            for key in ACTIVITY_KEYS:
+                text = self._payroll_vars[f"activity_{key}"].get().strip() or "0"
+                data[ACTIVITY_PRICES_KEY][key] = parse_count(text)
             for rank in PAYABLE_RANKS:
                 value = self._payroll_vars[f"fixed_{rank}"].get().strip() or "0"
                 data["fixed_salaries"][str(rank)] = parse_count(value)
         except ValueError:
             bad_label = next(
                 (labels[k] for k in labels if not self._is_whole(self._payroll_vars[k].get())),
-                t("settings.payroll_fixed"),
+                next((t("settings.payroll_activity") for k in ACTIVITY_KEYS
+                      if not self._is_whole(self._payroll_vars[f"activity_{k}"].get())),
+                     t("settings.payroll_fixed")),
             )
             self.payroll_status.configure(
                 text=t("settings.payroll_err_number", field=bad_label), bootstyle=DANGER)

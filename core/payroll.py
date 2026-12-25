@@ -30,26 +30,36 @@ PAYABLE_RANKS = tuple(range(1, LEADER_RANK))
 # How many members are highlighted at the top of the final list.
 TOP_N = 3
 
-# Shift types, matching core.constants.SHIFT_TYPES. Each has its own count and rate.
-SHIFT_FIELDS = ("shifts_revive", "shifts_paziresh", "shifts_havaee")
-# RP comes in two kinds (30-minute and 60-minute), each with its own rate.
-RP_FIELDS = ("rp_30", "rp_60")
+# Shift types paid in payroll. Each has its own count and rate. (LV is payroll-only;
+# core.constants.SHIFT_TYPES, which the shift log uses, is unchanged.)
+SHIFT_FIELDS = ("shifts_revive", "shifts_paziresh", "shifts_havaee", "shifts_lv")
+# RP comes in three kinds (15, 30 and 60 minutes), each with its own rate.
+RP_FIELDS = ("rp_15", "rp_30", "rp_60")
+# Mini RP comes in two kinds (15 and 30), each with its own rate.
+MINI_FIELDS = ("mini_rp_15", "mini_rp_30")
+GST_FIELD = "gst"
+FW_FIELD = "fw"
 # Count fields entered per member for payroll.
-COUNT_FIELDS = SHIFT_FIELDS + RP_FIELDS + ("mini_rp", "gst", "fw")
+COUNT_FIELDS = SHIFT_FIELDS + RP_FIELDS + MINI_FIELDS + (GST_FIELD, FW_FIELD)
 # Per-unit money rate (settings key) for each count field that has one. FW is
 # a percentage deduction instead and is handled separately.
 RATE_FOR_FIELD = {
     "shifts_revive": "shift_revive_amount",
     "shifts_paziresh": "shift_paziresh_amount",
     "shifts_havaee": "shift_havaee_amount",
+    "shifts_lv": "shift_lv_amount",
+    "rp_15": "rp_15_amount",
     "rp_30": "rp_30_amount",
     "rp_60": "rp_60_amount",
-    "mini_rp": "mini_rp_amount",
-    "gst": "gst_amount",
+    "mini_rp_15": "mini_rp_15_amount",
+    "mini_rp_30": "mini_rp_30_amount",
+    GST_FIELD: "gst_amount",
 }
 RATE_KEYS = tuple(RATE_FOR_FIELD.values())
-
-FW_FIELD = "fw"
+# Key of the pay line that holds the activity panel's money (not a count).
+ACTIVITY_PAY_KEY = "activity"
+# Settings key holding the price of each activity column (per point).
+ACTIVITY_PRICES_KEY = "activity_prices"
 FW_MAX = 5
 DEFAULT_FW_PERCENT = 10
 FW_PERCENT_KEY = "fw_percent"
@@ -75,6 +85,7 @@ DEFAULT_PAYROLL_SETTINGS: Dict[str, Any] = {
     **{key: 0 for key in RATE_KEYS},
     FW_PERCENT_KEY: DEFAULT_FW_PERCENT,
     PERIOD_END_KEY: DEFAULT_PERIOD_END_WEEKDAY,
+    ACTIVITY_PRICES_KEY: {key: 0 for key in ACTIVITY_KEYS},
     "fixed_salaries": {str(rank): 0 for rank in PAYABLE_RANKS},
 }
 
@@ -119,19 +130,30 @@ def _lenient_int(value: Any, default: int = 0) -> int:
     return max(0, number)
 
 
+_LEGACY_SHIFT_KEYS = ("shift_revive_amount", "shift_paziresh_amount", "shift_havaee_amount")
+
+
 def normalize_payroll_settings(raw: Any) -> Dict[str, Any]:
     """Return a clean payroll-settings dict, filling any missing or invalid value."""
     data = raw if isinstance(raw, dict) else {}
     out: Dict[str, Any] = {}
     for key in RATE_KEYS:
         value = data.get(key)
-        # Earlier builds had one shared shift rate and one RP rate. Use them for
-        # the new keys that are not set yet.
-        if value is None and key.startswith("shift_") and "shift_amount" in data:
+        # Earlier builds had one shared shift rate, one RP rate and one mini RP
+        # rate. Use them for the new keys that are not set yet.
+        # The old shared shift rate covered only Revive, Paziresh and Havaee (not LV).
+        if value is None and key in _LEGACY_SHIFT_KEYS and "shift_amount" in data:
             value = data.get("shift_amount")
         if value is None and key.startswith("rp_") and "rp_amount" in data:
             value = data.get("rp_amount")
+        if value is None and key.startswith("mini_rp_") and "mini_rp_amount" in data:
+            value = data.get("mini_rp_amount")
         out[key] = _lenient_int(value)
+
+    prices_raw = data.get(ACTIVITY_PRICES_KEY)
+    if not isinstance(prices_raw, dict):
+        prices_raw = {}
+    out[ACTIVITY_PRICES_KEY] = {key: _lenient_int(prices_raw.get(key)) for key in ACTIVITY_KEYS}
 
     out[FW_PERCENT_KEY] = min(100, _lenient_int(data.get(FW_PERCENT_KEY), DEFAULT_FW_PERCENT))
     period_end = _lenient_int(data.get(PERIOD_END_KEY), DEFAULT_PERIOD_END_WEEKDAY)
@@ -348,6 +370,10 @@ class PayrollResult:
         return sum(self.pays[f] for f in SHIFT_FIELDS)
 
     @property
+    def activity_pay(self) -> int:
+        return int(self.pays.get(ACTIVITY_PAY_KEY, 0))
+
+    @property
     def fw_deduction(self) -> int:
         return -int(self.pays.get(FW_FIELD, 0))
 
@@ -375,21 +401,29 @@ def fw_deduction(base: int, fw_count: int, fw_percent: int) -> int:
 
 def calculate(values: PayrollInput, settings: Dict[str, Any], fixed: int,
               today: Optional[date] = None) -> PayrollResult:
-    """Apply each rate, deduct FW from the calculated salary, and add the fixed salary."""
+    """Apply each rate, add the activity panel's priced points, deduct FW, add the fixed salary.
+
+    The calculated salary is the sum of every earned pay line (counts × rates, plus
+    the activity pay), minus the FW reduction. The fixed salary is added on top.
+    """
     counts = {f: values.count(f) for f in COUNT_FIELDS}
-    pays = {f: counts[f] * int(settings[RATE_FOR_FIELD[f]]) for f in RATE_FOR_FIELD}
+    pays: Dict[str, int] = {f: counts[f] * int(settings[RATE_FOR_FIELD[f]]) for f in RATE_FOR_FIELD}
+    end_weekday = int(settings.get(PERIOD_END_KEY, DEFAULT_PERIOD_END_WEEKDAY))
+    totals = activity_totals(values.activity, today, end_weekday)
+    prices = settings.get(ACTIVITY_PRICES_KEY) or {}
+    pays[ACTIVITY_PAY_KEY] = sum(totals[k] * int(prices.get(k, 0) or 0) for k in ACTIVITY_KEYS)
+
     base = sum(pays.values())
     deduction = fw_deduction(base, counts[FW_FIELD], int(settings.get(FW_PERCENT_KEY, DEFAULT_FW_PERCENT)))
     pays[FW_FIELD] = -deduction
     calculated = base - deduction
-    end_weekday = int(settings.get(PERIOD_END_KEY, DEFAULT_PERIOD_END_WEEKDAY))
     return PayrollResult(
         counts=counts,
         pays=pays,
         calculated=calculated,
         fixed=int(fixed),
         total=calculated + int(fixed),
-        activity=activity_totals(values.activity, today, end_weekday),
+        activity=totals,
     )
 
 
@@ -409,10 +443,11 @@ def format_amount(value: int) -> str:
 
 
 def format_shift_summary(counts: Dict[str, int]) -> str:
-    """Compact shift counts for the final list: R (Revive) · P (Paziresh) · H (Havaee)."""
+    """Compact shift counts for the final list: R (Revive) · P (Paziresh) · H (Havaee) · LV."""
     return " · ".join(
         f"{letter} {format_amount(counts.get(field, 0))}"
-        for letter, field in (("R", "shifts_revive"), ("P", "shifts_paziresh"), ("H", "shifts_havaee"))
+        for letter, field in (("R", "shifts_revive"), ("P", "shifts_paziresh"),
+                              ("H", "shifts_havaee"), ("LV", "shifts_lv"))
     )
 
 

@@ -227,14 +227,15 @@ Note: the dashboard's rank bars and shift-distribution progressbars are hand-dra
 
 The **محاسبه حقوق (Payroll)** tab calculates salaries for every member except rank 9 (leader).
 
-- **Counts per member:** Revive, Paziresh and Havaee shifts; RP 30 min and RP 60 min; mini RP; GST; FW. Blank counts are 0.
-- **Rates (Settings → Payroll Amounts):** one amount per shift type, per RP 30 min, per RP 60 min, per mini RP and per GST; a fixed salary per rank (ranks 1–8).
+- **Counts per member:** Revive, Paziresh, Havaee and LV shifts; RP 15, 30 and 60 min; mini RP 15 and 30 min; GST; FW. Blank counts are 0. LV is paid only in payroll; the shift log (`core/constants.SHIFT_TYPES`) is unchanged.
+- **Rates (Settings → Payroll Amounts):** one amount per shift type (including LV), per RP kind, per mini RP kind and per GST; the amount for each activity-panel column (per point); and a fixed salary per rank (ranks 1–8).
 - **FW:** each FW reduces the member's *calculated* salary by `fw_percent` (default 10 %) of that salary. At most 5 FW are counted (typing or saving more is refused). The fixed salary is not reduced. Rounding is half up.
+- **Activity pay:** each activity column's total in the period is multiplied by its amount and added to the calculated salary (amounts default to 0).
 - **Total:** calculated salary (after the FW reduction) + fixed salary for the rank.
 - **Activity panel (پنل اکتیویتی):** one row per day with six categories. In **automatic** mode the panel shows only the 7-day period that ends on the most recent day set in Settings (default Tuesday): for a Thursday, the Wednesday of the previous week through that Tuesday. The fetch reads the site's 30-day range and keeps only the rows in the period. The period is saved with the entry, so totals do not change later. In **manual** mode the user adds, edits or removes day rows; every row in the list counts.
 - **Member window:** scrollable; the shifts are on one row; the result (each pay line, FW reduction, calculated, fixed, final total) is at the bottom after saving.
 - **Final list:** every member with a saved entry, the top three highlighted. Amount columns show counts; each pay is shown in the member window.
-- **Storage:** `payroll_entries` (one row per member, `activity_json` for the activity panel). Columns from earlier builds (`rp`, `shifts`, `activity_panel`, `afdbl`) are migrated or left unused.
+- **Storage:** `payroll_entries` (one row per member, `activity_json` for the activity panel). Columns from earlier builds (`rp`, `mini_rp`, `shifts`, `activity_panel`, `afdbl`) are left in place and ignored; their values are not moved to the new columns.
 - **Site access:** the activity panel is read through the same internal browser and login as Auto-Sync (`services/payroll_fetch_service.py`). If nothing can be read, the fields stay as they are and manual entry remains available. The site selectors are not yet verified on the live site.
 
 ## 4. Update Pipeline (`updates/`)
