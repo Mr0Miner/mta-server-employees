@@ -34,8 +34,9 @@ _CARD_SELECTORS = (
 )
 # Text of the control that opens the member's activity panel.
 _ACTIVITY_BUTTON_RE = re.compile(r"اکتیویتی|activity", re.IGNORECASE)
-# Range to read: the site's "۷ روز اخیر" option.
-_RANGE_VALUE = "7d"
+# Range to read: the site's "۳۰ روز اخیر" option. The 7-day period is picked from
+# these rows afterwards, so the period is always inside what was read.
+_RANGE_VALUE = "30d"
 
 # Extracts every row of the table that looks like the activity panel.
 _JS_PANEL_ROWS = r"""

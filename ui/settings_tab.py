@@ -561,9 +561,12 @@ class SettingsTab:
         self.target_status = ttk.Label(auto_body, text="", bootstyle=INFO)
         self.target_status.pack(anchor="w")
 
+    # Weekday choices for the activity period, Saturday first (Persian week).
+    _PERIOD_WEEKDAYS = (5, 6, 0, 1, 2, 3, 4)
+
     def _build_payroll(self, container: ttk.Frame) -> None:
-        """Payroll amounts: per-unit rates, fixed salary per rank, activity URL."""
-        from core.payroll import PAYABLE_RANKS
+        """Payroll amounts: per-unit rates, FW reduction, period end, fixed salary per rank."""
+        from core.payroll import PAYABLE_RANKS, PERIOD_END_KEY
 
         frame, body = label_frame(container, self.i18n.t("settings.payroll"), pad=15)
         frame.pack(fill="x", pady=(0, 15))
@@ -572,22 +575,36 @@ class SettingsTab:
 
         current = self.settings.payroll
         self._payroll_vars: dict = {}
-        rates = ttk.Frame(body)
-        rates.pack(fill="x")
         rate_rows = (
             ("shift_revive_amount", "settings.payroll_shift_revive"),
             ("shift_paziresh_amount", "settings.payroll_shift_paziresh"),
             ("shift_havaee_amount", "settings.payroll_shift_havaee"),
-            ("rp_amount", "settings.payroll_rp"),
+            ("rp_30_amount", "settings.payroll_rp30"),
+            ("rp_60_amount", "settings.payroll_rp60"),
             ("mini_rp_amount", "settings.payroll_mini_rp"),
             ("gst_amount", "settings.payroll_gst"),
-            ("fw_amount", "settings.payroll_fw"),
+            ("fw_percent", "settings.payroll_fw_percent"),
         )
+        rates = ttk.Frame(body)
+        rates.pack(fill="x")
         for row, (key, label_key) in enumerate(rate_rows):
             ttk.Label(rates, text=self.i18n.t(label_key)).grid(row=row, column=0, sticky="w", pady=3)
             var = ttk.StringVar(value=str(current[key]))
             self._payroll_vars[key] = var
             ttk.Entry(rates, textvariable=var, width=20).grid(row=row, column=1, sticky="w", padx=(10, 0), pady=3)
+
+        # Activity period end (default Tuesday).
+        period_row = len(rate_rows)
+        ttk.Label(rates, text=self.i18n.t("settings.payroll_period_end")).grid(
+            row=period_row, column=0, sticky="w", pady=3)
+        names = [self.i18n.t(f"payroll.weekday_{wd}") for wd in self._PERIOD_WEEKDAYS]
+        self._period_combo = ttk.Combobox(rates, values=names, state="readonly", width=18)
+        current_wd = int(current[PERIOD_END_KEY])
+        self._period_combo.current(self._PERIOD_WEEKDAYS.index(current_wd)
+                                   if current_wd in self._PERIOD_WEEKDAYS else 3)
+        self._period_combo.grid(row=period_row, column=1, sticky="w", padx=(10, 0), pady=3)
+        ttk.Label(body, text=self.i18n.t("settings.payroll_period_hint"), wraplength=560,
+                  bootstyle=SECONDARY).pack(anchor="w", pady=(2, 0))
 
         ttk.Separator(body).pack(fill="x", pady=10)
         ttk.Label(body, text=self.i18n.t("settings.payroll_fixed"), font=("Segoe UI", 10, "bold")).pack(anchor="w")
@@ -614,22 +631,24 @@ class SettingsTab:
 
     def _save_payroll(self) -> None:
         """Validate every amount as a whole number, then persist them all at once."""
-        from core.payroll import PAYABLE_RANKS, RATE_KEYS, parse_count
+        from core.payroll import FW_PERCENT_KEY, PAYABLE_RANKS, PERIOD_END_KEY, RATE_KEYS, parse_count
 
         t = self.i18n.t
         labels = {
             "shift_revive_amount": t("settings.payroll_shift_revive"),
             "shift_paziresh_amount": t("settings.payroll_shift_paziresh"),
             "shift_havaee_amount": t("settings.payroll_shift_havaee"),
-            "rp_amount": t("settings.payroll_rp"),
+            "rp_30_amount": t("settings.payroll_rp30"),
+            "rp_60_amount": t("settings.payroll_rp60"),
             "mini_rp_amount": t("settings.payroll_mini_rp"),
             "gst_amount": t("settings.payroll_gst"),
-            "fw_amount": t("settings.payroll_fw"),
+            FW_PERCENT_KEY: t("settings.payroll_fw_percent"),
         }
         data: dict = {"fixed_salaries": {}}
         try:
             for key in RATE_KEYS:
                 data[key] = parse_count(self._payroll_vars[key].get())
+            data[FW_PERCENT_KEY] = parse_count(self._payroll_vars[FW_PERCENT_KEY].get())
             for rank in PAYABLE_RANKS:
                 value = self._payroll_vars[f"fixed_{rank}"].get().strip() or "0"
                 data["fixed_salaries"][str(rank)] = parse_count(value)
@@ -641,7 +660,13 @@ class SettingsTab:
             self.payroll_status.configure(
                 text=t("settings.payroll_err_number", field=bad_label), bootstyle=DANGER)
             return
+        if data[FW_PERCENT_KEY] > 100:
+            self.payroll_status.configure(
+                text=t("settings.payroll_err_percent", field=labels[FW_PERCENT_KEY]), bootstyle=DANGER)
+            return
 
+        index = self._period_combo.current()
+        data[PERIOD_END_KEY] = self._PERIOD_WEEKDAYS[index] if index >= 0 else 1
         self.settings.payroll = data
         self.payroll_status.configure(text=t("settings.payroll_saved"), bootstyle=SUCCESS)
         self.parent.after(2500, lambda: self.payroll_status.configure(text=""))

@@ -11,6 +11,7 @@ import os
 import sys
 import tempfile
 from dataclasses import replace
+from datetime import date, timedelta
 from html.parser import HTMLParser
 
 import pytest
@@ -20,11 +21,15 @@ if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
 from core.models import Employee  # noqa: E402
+
+from core.jalali import format_jalali, gregorian_to_jalali, jalali_to_gregorian, parse_site_date  # noqa: E402
 from core.payroll import (  # noqa: E402
     ACTIVITY_KEYS,
     COUNT_FIELDS,
     DEFAULT_PAYROLL_SETTINGS,
+    FW_PERCENT_KEY,
     LEADER_RANK,
+    PERIOD_END_KEY,
     PayrollInput,
     PayrollRow,
     activity_totals,
@@ -32,13 +37,17 @@ from core.payroll import (  # noqa: E402
     fixed_salary_for,
     format_activity_summary,
     format_amount,
+    fw_deduction,
     make_activity,
     normalize_payroll_settings,
     parse_activity_rows,
     parse_count,
     parse_site_number,
+    period_for,
+    period_payload,
     top_members,
 )
+
 from services.payroll_fetch_service import (  # noqa: E402
     ActivityFetch,
     fetch_activity_panel,
@@ -52,10 +61,11 @@ RATES = {
     "shift_revive_amount": 100,
     "shift_paziresh_amount": 60,
     "shift_havaee_amount": 150,
-    "rp_amount": 30,
+    "rp_30_amount": 30,
+    "rp_60_amount": 60,
     "mini_rp_amount": 10,
     "gst_amount": 20,
-    "fw_amount": 5,
+    FW_PERCENT_KEY: 10,
     "fixed_salaries": {"1": 1000, "2": 2000, "3": 3000, "4": 0, "5": 0, "6": 0, "7": 0, "8": 500},
 }
 
@@ -161,6 +171,10 @@ FULL = {"shifts_revive": "4", "shifts_paziresh": "2", "shifts_havaee": "1",
         "mini_rp": "3", "rp": "6", "gst": "2", "fw": "1"}
 
 
+FULL = {"shifts_revive": "4", "shifts_paziresh": "2", "shifts_havaee": "1",
+        "rp_30": "6", "rp_60": "0", "mini_rp": "3", "gst": "2", "fw": "1"}
+
+
 # ---------------------------------------------------------------------------
 # Whole-number parsing
 # ---------------------------------------------------------------------------
@@ -186,6 +200,58 @@ def test_site_dash_means_zero():
 
 
 # ---------------------------------------------------------------------------
+# Calendar: Persian dates and the 7-day activity period
+# ---------------------------------------------------------------------------
+
+def test_jalali_known_dates_match_nowruz():
+    assert gregorian_to_jalali(date(2026, 3, 21)) == (1405, 1, 1)
+    assert gregorian_to_jalali(date(2025, 3, 21)) == (1404, 1, 1)
+    assert jalali_to_gregorian(1403, 1, 1) == date(2024, 3, 20)
+    assert jalali_to_gregorian(1405, 10, 4) == date(2026, 12, 25)
+
+
+def test_jalali_round_trip_over_many_days():
+    start = date(1990, 1, 1)
+    for offset in range(0, 3000, 7):
+        day = start + timedelta(days=offset)
+        assert jalali_to_gregorian(*gregorian_to_jalali(day)) == day
+
+
+def test_site_date_text_and_typed_dates_are_read():
+    expected = date(2026, 12, 25)
+    assert parse_site_date("۴ دی ۱۴۰۵ (امروز)") == expected
+    assert parse_site_date("1405/10/04") == expected
+    assert parse_site_date("۱۴۰۵/۱۰/۰۴") == expected
+    assert parse_site_date("2026-12-25") == expected
+    assert parse_site_date("31 اسفند ۱۴۰۴") is None      # 1404 has no 31st of Esfand
+    assert parse_site_date("junk") is None
+    assert format_jalali(date(2026, 12, 24)) == "۳ دی ۱۴۰۵"
+
+
+def test_period_is_tuesday_back_to_previous_wednesday():
+    # Thursday 2026-12-24: the window is Wed 16 Dec .. Tue 22 Dec (the example in the spec).
+    start, end = period_for(date(2026, 12, 24), 1)
+    assert start == date(2026, 12, 16) and start.weekday() == 2   # Wednesday
+    assert end == date(2026, 12, 22) and end.weekday() == 1       # Tuesday
+    assert (end - start).days == 6                                # 7 days inclusive
+
+
+def test_period_on_a_tuesday_ends_that_day():
+    assert period_for(date(2026, 12, 22), 1)[1] == date(2026, 12, 22)
+
+
+def test_period_uses_the_configured_end_day():
+    start, end = period_for(date(2026, 12, 24), 4)   # Friday
+    assert end == date(2026, 12, 18) and end.weekday() == 4
+    assert (end - start).days == 6
+
+
+def test_default_period_end_is_tuesday_and_bad_value_falls_back():
+    assert DEFAULT_PAYROLL_SETTINGS[PERIOD_END_KEY] == 1
+    assert normalize_payroll_settings({PERIOD_END_KEY: 9})[PERIOD_END_KEY] == 1
+
+
+# ---------------------------------------------------------------------------
 # Settings normalization
 # ---------------------------------------------------------------------------
 
@@ -193,6 +259,8 @@ def test_defaults_when_settings_missing():
     cleaned = normalize_payroll_settings(None)
     assert cleaned == DEFAULT_PAYROLL_SETTINGS
     assert set(cleaned["fixed_salaries"]) == {str(r) for r in range(1, 9)}
+    assert cleaned["rp_30_amount"] == 0 and cleaned["rp_60_amount"] == 0
+    assert cleaned[FW_PERCENT_KEY] == 10
 
 
 def test_invalid_values_fall_back_to_zero_and_leader_is_dropped():
@@ -201,26 +269,35 @@ def test_invalid_values_fall_back_to_zero_and_leader_is_dropped():
             "shift_revive_amount": "abc",
             "mini_rp_amount": -5,
             "gst_amount": "1,000",
-            "fw_amount": True,
             "fixed_salaries": {"1": "700", "9": 99999, "2": None},
         }
     )
     assert cleaned["shift_revive_amount"] == 0
     assert cleaned["mini_rp_amount"] == 0
     assert cleaned["gst_amount"] == 1000
-    assert cleaned["fw_amount"] == 0
     assert cleaned["fixed_salaries"]["1"] == 700
     assert cleaned["fixed_salaries"]["2"] == 0
     assert "9" not in cleaned["fixed_salaries"]
     assert "activity_url" not in cleaned
 
 
-def test_old_single_shift_rate_is_used_for_each_shift_type():
+def test_old_single_shift_and_rp_rates_are_used_for_the_new_keys():
     cleaned = normalize_payroll_settings({"shift_amount": 80, "rp_amount": 7})
     assert cleaned["shift_revive_amount"] == 80
     assert cleaned["shift_paziresh_amount"] == 80
     assert cleaned["shift_havaee_amount"] == 80
-    assert cleaned["rp_amount"] == 7
+    assert cleaned["rp_30_amount"] == 7 and cleaned["rp_60_amount"] == 7
+
+
+def test_old_fw_amount_is_not_used_as_a_money_rate():
+    cleaned = normalize_payroll_settings({"fw_amount": 5})
+    assert cleaned[FW_PERCENT_KEY] == 10
+    assert "fw_amount" not in cleaned
+
+
+def test_fw_percent_setting_is_read_and_capped():
+    assert normalize_payroll_settings({FW_PERCENT_KEY: 15})[FW_PERCENT_KEY] == 15
+    assert normalize_payroll_settings({FW_PERCENT_KEY: 500})[FW_PERCENT_KEY] == 100
 
 
 def test_leader_has_no_fixed_salary():
@@ -232,38 +309,29 @@ def test_leader_has_no_fixed_salary():
 # Activity panel: parsing the daily table
 # ---------------------------------------------------------------------------
 
-def test_parse_panel_table_builds_daily_records_and_dash_is_zero():
+def test_parse_panel_table_builds_daily_records_with_iso_dates():
     days = parse_activity_rows(_panel_rows(PANEL_HTML))
     assert len(days) == 3
-    assert days[0]["date"] == "۴ دی ۱۴۰۵ (امروز)"
     assert days[0] == {
-        "date": "۴ دی ۱۴۰۵ (امروز)",
+        "date": "2026-12-25",
         "duty": 70, "accept": 20, "revive": 10, "heal": 0, "op_ambulance": 0, "tasfie": 0,
     }
-    assert days[1]["duty"] == 1200 and days[1]["tasfie"] == 1
-
-
-def test_totals_sum_all_days_per_category():
-    days = parse_activity_rows(_panel_rows(PANEL_HTML))
-    totals = activity_totals({"days": days})
-    assert totals == {"duty": 1270, "accept": 25, "revive": 14, "heal": 2, "op_ambulance": 0, "tasfie": 1}
+    assert days[1]["date"] == "2026-12-24" and days[1]["duty"] == 1200 and days[1]["tasfie"] == 1
 
 
 def test_positional_fallback_when_headers_are_unknown():
-    rows = [["تاریخ", "a", "b", "c", "d", "e", "f"], ["۱ دی", "5", "6", "7", "8", "9", "10"]]
+    rows = [["تاریخ", "a", "b", "c", "d", "e", "f"], ["۱ دی ۱۴۰۵", "5", "6", "7", "8", "9", "10"]]
     days = parse_activity_rows(rows)
     assert days[0]["duty"] == 5 and days[0]["tasfie"] == 10
 
 
 def test_unreadable_row_is_skipped_not_guessed():
-    rows = [
-        ["تاریخ", "Faction Duty Time", "Accept Service", "Revive Other Player",
-         "Heal Other Player", "OP Ambulance", "Tasfie Other Player"],
-        ["۱ دی", "10", "x", "1", "1", "1", "1"],
-        ["۲ دی", "10", "2", "1", "1", "1", "1"],
-    ]
+    header = ["تاریخ", "Faction Duty Time", "Accept Service", "Revive Other Player",
+              "Heal Other Player", "OP Ambulance", "Tasfie Other Player"]
+    rows = [header, ["۱ دی ۱۴۰۵", "10", "x", "1", "1", "1", "1"],
+            ["۲ دی ۱۴۰۵", "10", "2", "1", "1", "1", "1"]]
     days = parse_activity_rows(rows)
-    assert [d["date"] for d in days] == ["۲ دی"]
+    assert [d["date"] for d in days] == ["2026-12-23"]
 
 
 def test_no_table_gives_no_days():
@@ -272,12 +340,40 @@ def test_no_table_gives_no_days():
     assert read_panel_rows(_panel_rows(PANEL_HTML)).error == ""
 
 
-def test_totals_prefer_fetched_days_over_manual():
+# Late December 2026: the window Wed 23 Dec .. Tue 29 Dec holds all three fixture days.
+IN_WINDOW_TODAY = date(2026, 12, 30)
+# Thursday 24 Dec: the window Wed 16 .. Tue 22 Dec holds none of them.
+OUT_OF_WINDOW_TODAY = date(2026, 12, 24)
+
+
+def test_auto_mode_counts_only_rows_inside_the_seven_day_period():
     days = parse_activity_rows(_panel_rows(PANEL_HTML))
-    manual = {key: 999 for key in ACTIVITY_KEYS}
-    assert activity_totals(make_activity(days=days, manual=manual))["duty"] == 1270
-    assert activity_totals(make_activity(days=[], manual={**manual, "duty": 42}))["duty"] == 42
-    assert activity_totals(make_activity()) == {key: 0 for key in ACTIVITY_KEYS}
+    activity = make_activity(days=days)
+    inside = activity_totals(activity, IN_WINDOW_TODAY, 1)
+    assert inside == {"duty": 1270, "accept": 25, "revive": 14, "heal": 2, "op_ambulance": 0, "tasfie": 1}
+    assert activity_totals(activity, OUT_OF_WINDOW_TODAY, 1) == {key: 0 for key in ACTIVITY_KEYS}
+
+
+def test_stored_period_keeps_totals_fixed_when_the_date_moves_on():
+    days = parse_activity_rows(_panel_rows(PANEL_HTML))
+    saved = make_activity(days=days, period=period_payload(date(2026, 12, 23), date(2026, 12, 29)))
+    assert activity_totals(saved, OUT_OF_WINDOW_TODAY, 1)["duty"] == 1270
+
+
+def test_manual_mode_counts_manual_rows_only():
+    days = parse_activity_rows(_panel_rows(PANEL_HTML))
+    manual_rows = [{"date": "2026-12-01", "duty": 5, "accept": 0, "revive": 0,
+                    "heal": 0, "op_ambulance": 0, "tasfie": 0}]
+    activity = make_activity(days=days, manual_days=manual_rows, mode="manual")
+    totals = activity_totals(activity, IN_WINDOW_TODAY, 1)
+    assert totals["duty"] == 5 and totals["accept"] == 0
+    # Manual rows are counted even outside the 7-day period.
+    assert activity_totals(activity, OUT_OF_WINDOW_TODAY, 1)["duty"] == 5
+
+
+def test_legacy_manual_totals_still_count_when_no_rows_exist():
+    assert activity_totals({"manual": {"duty": 42}})["duty"] == 42
+    assert activity_totals(None) == {key: 0 for key in ACTIVITY_KEYS}
 
 
 def test_activity_summary_text_lists_all_categories():
@@ -290,20 +386,46 @@ def test_activity_summary_text_lists_all_categories():
 # Calculation
 # ---------------------------------------------------------------------------
 
+def test_fw_deduction_is_percent_of_calculated_per_fw():
+    values = PayrollInput(counts={"shifts_revive": 10, "fw": 2})   # 10 × 100 = 1000
+    result = calculate(values, normalize_payroll_settings(RATES), fixed=1000)
+    assert result.pays["shifts_revive"] == 1000
+    assert result.pays["fw"] == -200                              # 2 FW × 10 %
+    assert result.fw_deduction == 200
+    assert result.calculated == 800
+    assert result.total == 800 + 1000                             # fixed is not reduced
+
+
+def test_fw_deduction_rounds_half_up_and_is_capped():
+    assert fw_deduction(925, 1, 10) == 93       # 92.5 -> 93
+    assert fw_deduction(925, 2, 10) == 185      # exact
+    assert fw_deduction(100, 9, 10) == 50       # at most 5 FW = 50 %
+    assert fw_deduction(100, 0, 10) == 0
+    assert fw_deduction(10, 5, 100) == 10       # never more than the base
+
+
+def test_rp_30_and_rp_60_are_priced_separately():
+    values = PayrollInput(counts={"rp_30": 3, "rp_60": 2})
+    result = calculate(values, normalize_payroll_settings(RATES), fixed=0)
+    assert result.pays["rp_30"] == 3 * 30
+    assert result.pays["rp_60"] == 2 * 60
+    assert result.counts["rp_30"] == 3 and result.counts["rp_60"] == 2
+
+
 def test_calculation_uses_configured_rates_and_adds_fixed_salary():
     values = PayrollInput(counts={"shifts_revive": 4, "shifts_paziresh": 2, "shifts_havaee": 1,
-                                  "mini_rp": 3, "rp": 6, "gst": 2, "fw": 1})
+                                  "rp_30": 6, "rp_60": 0, "mini_rp": 3, "gst": 2, "fw": 1})
     result = calculate(values, normalize_payroll_settings(RATES), fixed=1000)
     assert result.pays["shifts_revive"] == 4 * 100
     assert result.pays["shifts_paziresh"] == 2 * 60
     assert result.pays["shifts_havaee"] == 1 * 150
-    assert result.pays["rp"] == 6 * 30
+    assert result.pays["rp_30"] == 6 * 30
     assert result.pays["mini_rp"] == 3 * 10
     assert result.pays["gst"] == 2 * 20
-    assert result.pays["fw"] == 1 * 5
     assert result.shifts_total == 7
     assert result.shifts_pay == 400 + 120 + 150
-    assert result.calculated == (400 + 120 + 150) + 180 + 30 + 40 + 5  # 925
+    base = (400 + 120 + 150) + 180 + 30 + 40          # 920
+    assert result.calculated == base - 92             # FW 1 = 10 % of 920
     assert result.fixed == 1000
     assert result.total == result.calculated + 1000
 
@@ -315,14 +437,21 @@ def test_activity_does_not_change_money():
         PayrollInput(counts={"shifts_revive": 2}, activity=make_activity(days=days)),
         normalize_payroll_settings(RATES),
         fixed=0,
+        today=IN_WINDOW_TODAY,
     )
     assert with_panel.total == plain.total
     assert with_panel.activity["duty"] == 1270
 
 
+def test_zero_defaults_give_zero_money():
+    values = PayrollInput(counts={f: 0 for f in COUNT_FIELDS})
+    result = calculate(values, normalize_payroll_settings(None), fixed=0)
+    assert result.calculated == 0 and result.total == 0 and result.fw_deduction == 0
+
+
 def test_zero_rates_give_only_the_fixed_salary():
-    values = PayrollInput(counts={"shifts_revive": 10, "shifts_havaee": 10, "rp": 10,
-                                  "mini_rp": 10, "gst": 10, "fw": 10})
+    values = PayrollInput(counts={"shifts_revive": 10, "shifts_havaee": 10, "rp_30": 10, "rp_60": 10,
+                                  "mini_rp": 10, "gst": 10, "fw": 0})
     result = calculate(values, normalize_payroll_settings(None), fixed=0)
     assert result.calculated == 0
     assert result.total == 0
@@ -377,6 +506,15 @@ def test_save_entry_validates_every_count(db, service):
     assert service.get_entry(member.id) is None  # nothing stored on failure
 
 
+def test_fw_is_capped_at_five(db, service):
+    member = _add(db, "Member", "M1", 2)
+    assert service.parse_values({**FULL, "fw": "5"})["fw"] == 5
+    with pytest.raises(PayrollValidationError) as exc:
+        service.save_entry(member, {**FULL, "fw": "6"})
+    assert exc.value.field == "fw" and exc.value.reason == "too_many"
+    assert service.get_entry(member.id) is None
+
+
 def test_leader_cannot_be_saved(db, service):
     leader = _add(db, "Leader", "L1", LEADER_RANK)
     with pytest.raises(PermissionError):
@@ -386,14 +524,16 @@ def test_leader_cannot_be_saved(db, service):
 def test_save_entry_totals_match_rates(db, service):
     member = _add(db, "Member", "M1", 2)
     result = service.save_entry(member, FULL)
-    assert result.total == (4 * 100 + 2 * 60 + 1 * 150) + 6 * 30 + 3 * 10 + 2 * 20 + 1 * 5 + 2000
+    base = (4 * 100 + 2 * 60 + 1 * 150) + 6 * 30 + 0 + 3 * 10 + 2 * 20   # 920
+    assert result.calculated == base - 92                                 # FW 1 = 10 %
+    assert result.total == base - 92 + 2000
     rows = service.build_rows()
     assert len(rows) == 1 and rows[0].result.total == result.total
 
 
 def test_changing_rates_recalculates_saved_entries(db, service):
     member = _add(db, "Member", "M1", 1)
-    service.save_entry(member, FULL)
+    service.save_entry(member, {**FULL, "fw": "0"})
     before = service.build_rows()[0].result.total
     service.settings.payroll = {**RATES, "shift_revive_amount": 200}
     after = service.build_rows()[0].result.total
@@ -417,19 +557,24 @@ def test_activity_round_trips_through_the_database(tmp_path):
     first = Database(path)
     member = _add(first, "Member", "M1", 3)
     days = parse_activity_rows(_panel_rows(PANEL_HTML))
+    manual = [{"date": "2026-12-01", "duty": 5, "accept": 0, "revive": 0,
+               "heal": 0, "op_ambulance": 0, "tasfie": 0}]
     PayrollService(first, _FakeSettings(RATES)).save_entry(
-        member, FULL, activity=make_activity(days=days, manual={"duty": 5, "accept": 0,
-                                                              "revive": 0, "heal": 0,
-                                                              "op_ambulance": 0, "tasfie": 0}))
+        member, FULL,
+        activity=make_activity(days=days, manual_days=manual, mode="manual",
+                               period=period_payload(date(2026, 12, 23), date(2026, 12, 29))))
     first.close()
 
     second = Database(path)
     try:
         entry = second.get_payroll_entries()[member.id]
         assert entry["shifts_revive"] == 4 and entry["shifts_paziresh"] == 2
-        assert entry["shifts_havaee"] == 1 and entry["rp"] == 6 and entry["fw"] == 1
-        assert entry["activity"]["days"][0]["duty"] == 70
-        assert entry["activity"]["manual"]["duty"] == 5
+        assert entry["shifts_havaee"] == 1 and entry["rp_30"] == 6 and entry["rp_60"] == 0
+        assert entry["fw"] == 1
+        assert entry["activity"]["mode"] == "manual"
+        assert entry["activity"]["manual_days"][0]["duty"] == 5
+        assert entry["activity"]["days"][0]["date"] == "2026-12-25"
+        assert entry["activity"]["period"] == {"start": "2026-12-23", "end": "2026-12-29"}
     finally:
         second.close()
 
@@ -458,7 +603,7 @@ def test_deleting_an_employee_removes_their_payroll_entry(db, service):
     assert member.id not in db.get_payroll_entries()
 
 
-def test_old_afdbl_column_is_migrated(tmp_path):
+def test_old_afdbl_column_is_migrated_and_new_rp_columns_added(tmp_path):
     import sqlite3
     from core.database import Database
 
@@ -483,11 +628,13 @@ def test_old_afdbl_column_is_migrated(tmp_path):
         entry = db.get_payroll_entries()[1]
         # Old dev column "shifts" is not carried over; the new columns start at 0.
         assert entry["fw"] == 7 and entry["mini_rp"] == 5 and entry["shifts_revive"] == 0
+        assert entry["rp_30"] == 0 and entry["rp_60"] == 0
         assert entry["activity"] == {}
     finally:
         db.close()
 
 
+# ---------------------------------------------------------------------------
 # ---------------------------------------------------------------------------
 # Card matching and fetch guards (no browser involved)
 # ---------------------------------------------------------------------------

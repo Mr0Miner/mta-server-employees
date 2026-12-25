@@ -223,6 +223,20 @@ Uses Playwright to sync members from a website. Prefers system Chrome/Edge; fall
 
 Note: the dashboard's rank bars and shift-distribution progressbars are hand-drawn on a `tk.Canvas` (see `ui/dashboard_tab.py`), so they do **not** use this module. Matplotlib therefore ships only for the rank-progress dialog.
 
+### 3.8 Payroll (`core/payroll.py`, `core/jalali.py`, `services/payroll_service.py`, `services/payroll_fetch_service.py`)
+
+The **محاسبه حقوق (Payroll)** tab calculates salaries for every member except rank 9 (leader).
+
+- **Counts per member:** Revive, Paziresh and Havaee shifts; RP 30 min and RP 60 min; mini RP; GST; FW. Blank counts are 0.
+- **Rates (Settings → Payroll Amounts):** one amount per shift type, per RP 30 min, per RP 60 min, per mini RP and per GST; a fixed salary per rank (ranks 1–8).
+- **FW:** each FW reduces the member's *calculated* salary by `fw_percent` (default 10 %) of that salary. At most 5 FW are counted (typing or saving more is refused). The fixed salary is not reduced. Rounding is half up.
+- **Total:** calculated salary (after the FW reduction) + fixed salary for the rank.
+- **Activity panel (پنل اکتیویتی):** one row per day with six categories. In **automatic** mode the panel shows only the 7-day period that ends on the most recent day set in Settings (default Tuesday): for a Thursday, the Wednesday of the previous week through that Tuesday. The fetch reads the site's 30-day range and keeps only the rows in the period. The period is saved with the entry, so totals do not change later. In **manual** mode the user adds, edits or removes day rows; every row in the list counts.
+- **Member window:** scrollable; the shifts are on one row; the result (each pay line, FW reduction, calculated, fixed, final total) is at the bottom after saving.
+- **Final list:** every member with a saved entry, the top three highlighted. Amount columns show counts; each pay is shown in the member window.
+- **Storage:** `payroll_entries` (one row per member, `activity_json` for the activity panel). Columns from earlier builds (`rp`, `shifts`, `activity_panel`, `afdbl`) are migrated or left unused.
+- **Site access:** the activity panel is read through the same internal browser and login as Auto-Sync (`services/payroll_fetch_service.py`). If nothing can be read, the fields stay as they are and manual entry remains available. The site selectors are not yet verified on the live site.
+
 ## 4. Update Pipeline (`updates/`)
 
 The in-app update system is fail-closed at every stage:

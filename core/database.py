@@ -79,7 +79,7 @@ class Database:
         )
         self._migrate_shifts_table(cur)
         # Payroll (حقوق) entered per member; deleted with the employee.
-        # ``activity_json`` holds the activity panel (daily rows and/or manual totals).
+        # ``activity_json`` holds the activity panel (fetched days, manual days, period).
         cur.execute(
             """
             CREATE TABLE IF NOT EXISTS payroll_entries(
@@ -87,8 +87,9 @@ class Database:
                 shifts_revive INTEGER NOT NULL DEFAULT 0,
                 shifts_paziresh INTEGER NOT NULL DEFAULT 0,
                 shifts_havaee INTEGER NOT NULL DEFAULT 0,
+                rp_30 INTEGER NOT NULL DEFAULT 0,
+                rp_60 INTEGER NOT NULL DEFAULT 0,
                 mini_rp INTEGER NOT NULL DEFAULT 0,
-                rp INTEGER NOT NULL DEFAULT 0,
                 gst INTEGER NOT NULL DEFAULT 0,
                 fw INTEGER NOT NULL DEFAULT 0,
                 activity_json TEXT NOT NULL DEFAULT '{}',
@@ -104,7 +105,8 @@ class Database:
             payroll_cols.add("fw")
         if "activity_json" not in payroll_cols:
             cur.execute("ALTER TABLE payroll_entries ADD COLUMN activity_json TEXT NOT NULL DEFAULT '{}'")
-        for column in ("shifts_revive", "shifts_paziresh", "shifts_havaee", "rp"):
+        # ``rp`` (single RP count from an earlier build) is no longer used.
+        for column in ("shifts_revive", "shifts_paziresh", "shifts_havaee", "rp_30", "rp_60"):
             if column not in payroll_cols:
                 cur.execute(f"ALTER TABLE payroll_entries ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0")
         self.conn.commit()
@@ -671,7 +673,8 @@ class Database:
 
     # --- Payroll entries ---------------------------------------------------
     PAYROLL_COUNT_COLUMNS = (
-        "shifts_revive", "shifts_paziresh", "shifts_havaee", "mini_rp", "rp", "gst", "fw",
+        "shifts_revive", "shifts_paziresh", "shifts_havaee", "rp_30", "rp_60",
+        "mini_rp", "gst", "fw",
     )
 
     def get_payroll_entries(self) -> Dict[int, Dict[str, Any]]:

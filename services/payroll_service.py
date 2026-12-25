@@ -2,30 +2,34 @@
 
 from __future__ import annotations
 
-from datetime import datetime
-from typing import Dict, List, Mapping, Optional
+from datetime import date, datetime
+from typing import Dict, List, Mapping, Optional, Tuple
 
 from core.database import Database
 from core.models import Employee
 from core.payroll import (
     COUNT_FIELDS,
+    FW_FIELD,
+    FW_MAX,
     LEADER_RANK,
+    PERIOD_END_KEY,
     PayrollInput,
     PayrollResult,
     PayrollRow,
     calculate,
     fixed_salary_for,
     parse_count,
+    period_for,
     sort_rows,
     top_members,
 )
 
 
 class PayrollValidationError(ValueError):
-    """Raised when an entered payroll value is missing or not a whole number.
+    """Raised when an entered payroll value is missing, not a whole number, or too large.
 
     ``field`` is one of ``COUNT_FIELDS`` so the UI can show a localized label.
-    ``reason`` is ``"empty"`` or ``"invalid"``.
+    ``reason`` is ``"empty"``, ``"invalid"`` or ``"too_many"`` (FW above ``FW_MAX``).
     """
 
     def __init__(self, field: str, reason: str):
@@ -63,7 +67,10 @@ class PayrollService:
 
     @staticmethod
     def parse_values(raw: Mapping[str, str]) -> Dict[str, int]:
-        """Validate raw form text. Every count must be a whole number (0 allowed)."""
+        """Validate raw form text. Every count must be a whole number (0 allowed).
+
+        FW is also capped at ``FW_MAX``.
+        """
         parsed: Dict[str, int] = {}
         for field in COUNT_FIELDS:
             text = str(raw.get(field, "") or "").strip()
@@ -73,10 +80,18 @@ class PayrollService:
                 parsed[field] = parse_count(text)
             except ValueError as exc:
                 raise PayrollValidationError(field, "invalid") from exc
+        if parsed[FW_FIELD] > FW_MAX:
+            raise PayrollValidationError(FW_FIELD, "too_many")
         return parsed
 
+    def activity_period(self, today: Optional[date] = None) -> Tuple[date, date]:
+        """The 7-day window currently used for the activity panel."""
+        end_weekday = int(self.current_settings()[PERIOD_END_KEY])
+        return period_for(today or date.today(), end_weekday)
+
     def save_entry(self, employee: Employee, raw: Mapping[str, str],
-                   activity: Optional[Dict] = None) -> PayrollResult:
+                   activity: Optional[Dict] = None,
+                   today: Optional[date] = None) -> PayrollResult:
         """Validate, persist and return the calculated result for one member.
 
         ``activity`` is the full activity payload to store. When ``None`` the
@@ -95,14 +110,15 @@ class PayrollService:
             activity,
             datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         )
-        return self.calculate_for(employee, PayrollInput(counts=counts, activity=activity))
+        return self.calculate_for(employee, PayrollInput(counts=counts, activity=activity), today)
 
     # --- calculation -------------------------------------------------------
-    def calculate_for(self, employee: Employee, values: PayrollInput) -> PayrollResult:
+    def calculate_for(self, employee: Employee, values: PayrollInput,
+                      today: Optional[date] = None) -> PayrollResult:
         settings = self.current_settings()
-        return calculate(values, settings, fixed_salary_for(settings, int(employee.job_role)))
+        return calculate(values, settings, fixed_salary_for(settings, int(employee.job_role)), today)
 
-    def build_rows(self) -> List[PayrollRow]:
+    def build_rows(self, today: Optional[date] = None) -> List[PayrollRow]:
         """Calculated rows for every member that has saved entries (leader excluded)."""
         entries = self.get_entries()
         rows: List[PayrollRow] = []
@@ -115,7 +131,7 @@ class PayrollService:
                     employee_id=int(employee.id),
                     name=employee.name,
                     rank=int(employee.job_role),
-                    result=self.calculate_for(employee, values),
+                    result=self.calculate_for(employee, values, today),
                 )
             )
         return sort_rows(rows)

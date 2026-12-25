@@ -19,6 +19,32 @@ def label_frame(parent, text: str, pad: int = 10):
     return frame, body
 
 
+def scrollable_area(parent) -> tuple:
+    """A vertically scrollable area. Returns ``(outer, inner)``.
+
+    Pack ``outer`` where the content goes and place the content inside ``inner``.
+    The mouse wheel scrolls it while the pointer is over the area.
+    """
+    outer = ttk.Frame(parent)
+    canvas = tk.Canvas(outer, highlightthickness=0, borderwidth=0)
+    scrollbar = ttk.Scrollbar(outer, orient="vertical", command=canvas.yview)
+    inner = ttk.Frame(canvas)
+    window = canvas.create_window((0, 0), window=inner, anchor="nw")
+    inner.bind("<Configure>", lambda _e: canvas.configure(scrollregion=canvas.bbox("all")))
+    canvas.bind("<Configure>", lambda e: canvas.itemconfig(window, width=e.width))
+    canvas.configure(yscrollcommand=scrollbar.set)
+    canvas.pack(side="left", fill="both", expand=True)
+    scrollbar.pack(side="right", fill="y")
+
+    def _wheel(event) -> None:
+        if event.delta:
+            canvas.yview_scroll(-1 if event.delta > 0 else 1, "units")
+
+    canvas.bind("<Enter>", lambda _e: canvas.bind_all("<MouseWheel>", _wheel))
+    canvas.bind("<Leave>", lambda _e: canvas.unbind_all("<MouseWheel>"))
+    return outer, inner
+
+
 class EmployeeFormFrame(ttk.Frame):
     def __init__(self, parent, i18n: I18n, title_key: str = "form.employee_details"):
         super().__init__(parent)
